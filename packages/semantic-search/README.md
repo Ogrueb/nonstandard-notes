@@ -66,6 +66,23 @@ Model files go in `models/<profile name>/`: `config.json`, `tokenizer.json`, `to
 `onnx/model_quantized.onnx`. Don't commit built Transformers.js bundles: GitHub's push protection flags them (a false
 positive).
 
+## Evaluation
+
+On the mock notes corpus (1,080 notes, 371 answerable questions), 800-character chunks:
+
+| Method | recall@5 | hit@10 | MRR@10 |
+|---|---:|---:|---:|
+| Keyword (BM25) | 0.680 | 0.841 | 0.642 |
+| Vector, all-MiniLM-L6-v2 | 0.696 | 0.857 | 0.674 |
+| Hybrid, all-MiniLM-L6-v2 | 0.750 | 0.903 | 0.688 |
+| Vector, bge-small-en-v1.5 | 0.735 | 0.906 | 0.716 |
+| Hybrid, bge-small-en-v1.5 | 0.754 | 0.898 | 0.724 |
+| Hybrid + rerank top 20 (ms-marco-MiniLM-L-6-v2, int8), bge-small | 0.797 | 0.914 | 0.787 |
+
+Reranking mostly lifts MRR, and would cost about 5 s per query on the test phone. Chunk size (400 to 1,600
+characters) made no difference, because almost every note with an answer is shorter than 400 characters. Details,
+per-group scores and how to run it: [eval/README.md](eval/README.md).
+
 ## Tests
 
 `yarn workspace @standardnotes/semantic-search test` runs the unit tests with a hashing embedder, no model needed.
