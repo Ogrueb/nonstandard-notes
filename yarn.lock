@@ -10478,6 +10478,21 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@standardnotes/semantic-search@workspace:packages/semantic-search":
+  version: 0.0.0-use.local
+  resolution: "@standardnotes/semantic-search@workspace:packages/semantic-search"
+  dependencies:
+    "@types/jest": ^29.2.3
+    "@types/node": ^18.11.9
+    "@typescript-eslint/eslint-plugin": "*"
+    eslint: "*"
+    eslint-plugin-prettier: "*"
+    jest: ^29.3.1
+    ts-jest: ^29.0.3
+    typescript: 5.8.3
+  languageName: unknown
+  linkType: soft
+
 "@standardnotes/services@workspace:*, @standardnotes/services@workspace:^, @standardnotes/services@workspace:packages/services":
   version: 0.0.0-use.local
   resolution: "@standardnotes/services@workspace:packages/services"
