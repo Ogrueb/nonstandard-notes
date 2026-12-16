@@ -2,6 +2,7 @@ import { SearchOptionsController } from '@/Controllers/SearchOptionsController'
 import { observer } from 'mobx-react-lite'
 import EnhancedSearchOptionsContent from './EnhancedSearchOptionsContent'
 import SearchBubbles from './SearchBubbles'
+import SemanticSearchStatus from './SemanticSearchStatus'
 
 type Props = {
   searchOptions: SearchOptionsController
@@ -13,6 +14,7 @@ const SearchOptions = ({ searchOptions, showSearchEnhancements = false }: Props)
     return (
       <div className="mt-3 flex flex-wrap gap-2" onMouseDown={(event) => event.preventDefault()}>
         <SearchBubbles searchOptions={searchOptions} />
+        {searchOptions.semanticSearch && <SemanticSearchStatus semanticSearch={searchOptions.semanticSearch} />}
       </div>
     )
   }

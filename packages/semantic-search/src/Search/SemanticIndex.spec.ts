@@ -1,4 +1,4 @@
-import { SemanticIndex, contentHash } from './SemanticIndex'
+import { SemanticIndex, asksAboutPresent, contentHash } from './SemanticIndex'
 import { HashingEmbedder } from '../Embedder/HashingEmbedder'
 import { Embedder } from '../Embedder/Embedder'
 
@@ -167,5 +167,40 @@ describe('SemanticIndex', () => {
   it('hashes text stably', () => {
     expect(contentHash('abc')).toBe(contentHash('abc'))
     expect(contentHash('abc')).not.toBe(contentHash('abd'))
+  })
+
+  it('recency list moves the newer of two equal notes up, and only for time words when asked', async () => {
+    const index = new SemanticIndex(new HashingEmbedder(128))
+    const old = { uuid: 'a-old', title: 'Salary', text: 'My salary is 90,000.' }
+    const recent = { uuid: 'b-new', title: 'Salary', text: 'My salary is 95,000.' }
+    index.reconcile([old, recent])
+    await index.indexPending()
+    const time = new Map([
+      ['a-old', 1000],
+      ['b-new', 2000],
+    ])
+    const recency = { timeOf: (id: string) => time.get(id), weight: 3 }
+    const plain = await index.search('salary', { mode: 'hybrid' })
+    const boosted = await index.search('salary', { mode: 'hybrid', recency })
+    expect(boosted[0].uuid).toBe('b-new')
+    expect(boosted[0].score).toBeGreaterThan(plain.find((r) => r.uuid === 'b-new')!.score)
+    const gated = { ...recency, when: 'time-words' as const }
+    expect((await index.search('salary', { mode: 'hybrid', recency: gated })).map((r) => r.score)).toEqual(
+      plain.map((r) => r.score),
+    )
+    expect((await index.search('salary now', { mode: 'hybrid', recency: gated }))[0].uuid).toBe('b-new')
+    expect(asksAboutPresent('Where does she live these days?')).toBe(true)
+    expect(asksAboutPresent('Where did she live in 2020?')).toBe(false)
+  })
+
+  it('an upsert with unchanged text does not restart a note that is being embedded', async () => {
+    const embedder = new HashingEmbedder(64)
+    const index = new SemanticIndex(embedder)
+    index.upsert(notes[0])
+    const step = index.indexPending()
+    index.upsert({ ...notes[0] })
+    await step
+    expect(index.hasPending).toBe(false)
+    expect(embedder.calls).toBe(1)
   })
 })

@@ -37,6 +37,31 @@ export interface SearchOptions {
   vectorWeight?: number
   /** RRF constant. Default 60. */
   rrfK?: number
+  /**
+   * Hybrid mode only: a third, light list in the fusion that ranks the candidates newest first, so that among
+   * near-equal results the newer note wins (an older salary or address note no longer beats the current one).
+   */
+  recency?: RecencyOptions
+}
+
+export interface RecencyOptions {
+  /** The note's time in ms (for example its modified date), or undefined if unknown */
+  timeOf: (uuid: string) => number | undefined
+  /** Weight of the recency list against 1 for the keyword and vector lists. Default 0.3. */
+  weight?: number
+  /**
+   * When to apply it: 'always', or 'time-words' to apply it only to queries that ask about the present ("now",
+   * "current", "latest", ...). Default 'always'.
+   */
+  when?: 'always' | 'time-words'
+}
+
+const TIME_WORDS =
+  /\b(now|nowadays|current|currently|latest|newest|recent|recently|today|these days|at the moment|still|present|presently|anymore|any more)\b/i
+
+/** Whether a query asks about the present, for RecencyOptions.when = 'time-words' */
+export function asksAboutPresent(query: string): boolean {
+  return TIME_WORDS.test(query)
 }
 
 export interface SearchResult {
@@ -129,7 +154,10 @@ export class SemanticIndex {
     }
     const r = this.records.get(note.uuid) as NoteRecord
     if (r.vectorHash !== hash) {
-      this.pending.set(note.uuid, { hash, title, body })
+      // Same text already queued (perhaps being embedded right now): keep that job, or its work would be thrown away
+      if (this.pending.get(note.uuid)?.hash !== hash) {
+        this.pending.set(note.uuid, { hash, title, body })
+      }
     } else {
       this.pending.delete(note.uuid)
     }
@@ -260,13 +288,23 @@ export class SemanticIndex {
 
     if (mode === 'keyword') return keyword.slice(0, limit).map((k) => build(k.id, k.score))
     if (mode === 'vector') return vector.slice(0, limit).map((v) => build(v.id, v.score))
-    return reciprocalRankFusion(
-      [
-        { ids: keyword.map((k) => k.id), weight: options.keywordWeight },
-        { ids: vector.map((v) => v.id), weight: options.vectorWeight },
-      ],
-      options.rrfK,
-    )
+    const lists = [
+      { ids: keyword.map((k) => k.id), weight: options.keywordWeight },
+      { ids: vector.map((v) => v.id), weight: options.vectorWeight },
+    ]
+    const recency = options.recency
+    if (recency && (recency.when !== 'time-words' || asksAboutPresent(query))) {
+      const timed: Array<[string, number]> = []
+      for (const id of new Set([...lists[0].ids, ...lists[1].ids])) {
+        const t = recency.timeOf(id)
+        if (t !== undefined && Number.isFinite(t)) {
+          timed.push([id, t])
+        }
+      }
+      timed.sort((a, b) => b[1] - a[1])
+      lists.push({ ids: timed.map(([id]) => id), weight: recency.weight ?? 0.3 })
+    }
+    return reciprocalRankFusion(lists, options.rrfK)
       .slice(0, limit)
       .map((f) => build(f.id, f.score))
   }

@@ -10478,7 +10478,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@standardnotes/semantic-search@workspace:packages/semantic-search":
+"@standardnotes/semantic-search@workspace:*, @standardnotes/semantic-search@workspace:packages/semantic-search":
   version: 0.0.0-use.local
   resolution: "@standardnotes/semantic-search@workspace:packages/semantic-search"
   dependencies:
@@ -10886,6 +10886,7 @@ __metadata:
     "@standardnotes/markdown-visual": ^1.4.15
     "@standardnotes/midnight-theme": ^1.4.6
     "@standardnotes/rich-text": ^1.9.12
+    "@standardnotes/semantic-search": "workspace:*"
     "@standardnotes/simple-task-editor": ^1.6.14
     "@standardnotes/sncrypto-web": "workspace:*"
     "@standardnotes/snjs": "workspace:*"

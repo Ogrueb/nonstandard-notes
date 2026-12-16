@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite'
 import SearchBubbles from './SearchBubbles'
 import SearchOptionsSection, { ClearFilterButton } from './SearchOptionsSection'
 import SearchTagFilters from './SearchTagFilters'
+import SemanticSearchStatus from './SemanticSearchStatus'
 
 type Props = {
   searchOptions: SearchOptionsController
@@ -12,7 +13,7 @@ type Props = {
 }
 
 const EnhancedSearchOptionsContent = ({ searchOptions, className }: Props) => {
-  const { noteTitleOnly, tagFilterList, activeSearchFilterCount } = searchOptions
+  const { noteTitleOnly, tagFilterList, activeSearchFilterCount, semanticSearch } = searchOptions
 
   return (
     <div className={classNames('flex w-full flex-col gap-2', className)}>
@@ -28,10 +29,19 @@ const EnhancedSearchOptionsContent = ({ searchOptions, className }: Props) => {
             <ClearFilterButton onClick={searchOptions.clearAllFilters}>Clear all filters</ClearFilterButton>
           )}
         </div>
+        {semanticSearch?.available && (
+          <Checkbox
+            name="search-semantic"
+            label="Semantic search (find notes by meaning, ranked)"
+            checked={semanticSearch.enabled}
+            onChange={(event) => semanticSearch.setEnabled(event.target.checked)}
+          />
+        )}
+        {semanticSearch && <SemanticSearchStatus semanticSearch={semanticSearch} />}
 
         <SearchOptionsSection label="Include">
           <div className="flex flex-wrap gap-2">
-            <SearchBubbles searchOptions={searchOptions} />
+            <SearchBubbles searchOptions={searchOptions} showSemantic={false} />
           </div>
         </SearchOptionsSection>
       </div>

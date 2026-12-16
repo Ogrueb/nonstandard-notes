@@ -80,6 +80,7 @@ import { OpenSubscriptionDashboard } from './UseCase/OpenSubscriptionDashboard'
 import { ItemGroupController } from '@/Components/NoteView/Controller/ItemGroupController'
 import { NoAccountWarningController } from '@/Controllers/NoAccountWarningController'
 import { SearchOptionsController } from '@/Controllers/SearchOptionsController'
+import { SemanticSearchController } from '@/SemanticSearch/SemanticSearchController'
 import { PersistenceService } from '@/Controllers/Abstract/PersistenceService'
 import { removeFromArray } from '@standardnotes/utils'
 import { FileItemActionType } from '@/Components/AttachedFilesPopover/PopoverFileItemAction'
@@ -192,6 +193,11 @@ export class WebApplication extends SNApplication implements WebApplicationInter
       this.createOfflineActivationBackup()
     }
 
+    if (this.environment !== Environment.Clipper) {
+      /** Created now so it sees the launch events and keeps its index in step from the start */
+      void this.semanticSearchController
+    }
+
     if (!isDesktopApplication()) {
       this.visibilityObserver = new VisibilityObserver((event) => {
         this.notifyWebEvent(event)
@@ -221,6 +227,14 @@ export class WebApplication extends SNApplication implements WebApplicationInter
   }
 
   override deinit(mode: DeinitMode, source: DeinitSource): void {
+    if (
+      (source === DeinitSource.SignOut || source === DeinitSource.SignOutAll) &&
+      this.environment !== Environment.Clipper
+    ) {
+      /** The index key goes with the cleared storage; this deletes the index database too */
+      void this.semanticSearchController.destroyIndex()
+    }
+
     if (!this.isNativeMobileWeb()) {
       this.webOrDesktopDevice.removeApplication(this)
     }
@@ -340,6 +354,7 @@ export class WebApplication extends SNApplication implements WebApplicationInter
   }
 
   async handleMobileEnteringBackgroundEvent(): Promise<void> {
+    void this.semanticSearchController.pause()
     await this.lockApplicationAfterMobileEventIfApplicable()
   }
 
@@ -368,6 +383,7 @@ export class WebApplication extends SNApplication implements WebApplicationInter
   }
 
   async handleMobileResumingFromBackgroundEvent(): Promise<void> {
+    this.semanticSearchController.resume()
     if (this.protections.getMobileScreenshotPrivacyEnabled()) {
       this.mobileDevice.hideMobileInterfaceFromScreenshots()
     }
@@ -705,6 +721,10 @@ export class WebApplication extends SNApplication implements WebApplicationInter
 
   get searchOptionsController(): SearchOptionsController {
     return this.deps.get<SearchOptionsController>(Web_TYPES.SearchOptionsController)
+  }
+
+  get semanticSearchController(): SemanticSearchController {
+    return this.deps.get<SemanticSearchController>(Web_TYPES.SemanticSearchController)
   }
 
   get openSubscriptionDashboard(): OpenSubscriptionDashboard {

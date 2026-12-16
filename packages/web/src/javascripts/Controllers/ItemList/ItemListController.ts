@@ -35,6 +35,8 @@ import {
   isNote,
   ChallengeReason,
   KeyboardModifier,
+  itemMatchesQuery,
+  SearchableDecryptedItem,
 } from '@standardnotes/snjs'
 import { action, computed, makeObservable, observable, ObservableSet, reaction, runInAction } from 'mobx'
 import { WebDisplayOptions } from './WebDisplayOptions'
@@ -231,10 +233,23 @@ export class ItemListController
           this.searchOptionsController.includeTrashed,
           this.searchOptionsController.noteTitleOnly,
           this.searchOptionsController.tagFilterList.map((tag) => tag.uuid).join(','),
+          this.searchOptionsController.semanticSearch?.active,
         ],
         () => {
           this.reloadNotesDisplayOptions()
           void this.reloadItems(ItemsReloadSource.DisplayOptionsChange)
+        },
+      ),
+    )
+
+    this.disposers.push(
+      reaction(
+        () => this.searchOptionsController.semanticSearch?.phase,
+        (phase) => {
+          /** The index finished opening or indexing: rank the open search again */
+          if ((phase === 'ready' || phase === 'indexing') && this.isSemanticQuery) {
+            void this.reloadItems(ItemsReloadSource.DisplayOptionsChange)
+          }
         },
       ),
     )
@@ -452,9 +467,14 @@ export class ItemListController
       return
     }
 
-    const notes = this.itemManager.getDisplayableNotes()
+    let notes = this.itemManager.getDisplayableNotes()
 
-    const items = this.itemManager.getDisplayableNotesAndFiles()
+    let items = this.itemManager.getDisplayableNotesAndFiles()
+
+    if (this.isSemanticQuery) {
+      items = await this.rankBySemanticSearch(items)
+      notes = items.filter((item): item is SNNote => isNote(item))
+    }
 
     const renderedItems = items.slice(0, this.notesToDisplay)
 
@@ -467,6 +487,51 @@ export class ItemListController
     await this.recomputeSelectionAfterItemsReload(source)
 
     this.reloadPanelTitle()
+  }
+
+  /**
+   * Nonstandard Notes: with semantic search on, a query ranks notes instead of filtering them by text. The
+   * display options then hold no query (only the view, tag filters and archived/trashed choices), and the notes
+   * found by the index come first, best first, followed by the other items that match the text the usual way
+   * (files, protected notes, which are never indexed, and partial words). Quoted queries and "Search titles only"
+   * keep the plain text search.
+   */
+  get isSemanticQuery(): boolean {
+    const query = this.noteFilterText.trim()
+    return (
+      !!this.searchOptionsController.semanticSearch?.active &&
+      query.length > 0 &&
+      !query.includes('"') &&
+      !this.searchOptionsController.noteTitleOnly
+    )
+  }
+
+  private async rankBySemanticSearch(candidates: (SNNote | FileItem)[]): Promise<(SNNote | FileItem)[]> {
+    const query = this.noteFilterText.trim()
+    const byUuid = new Map(candidates.map((item) => [item.uuid, item]))
+    let ranked: (SNNote | FileItem)[] = []
+    try {
+      const results = await (this.searchOptionsController.semanticSearch?.search(query, (uuid) => byUuid.has(uuid)) ??
+        Promise.resolve([]))
+      ranked = results.map((result) => byUuid.get(result.uuid)).filter((item): item is SNNote | FileItem => !!item)
+    } catch (error) {
+      console.error('Semantic search failed', error)
+    }
+    const seen = new Set(ranked.map((item) => item.uuid))
+    const searchQuery = {
+      query: query.toLowerCase(),
+      includeProtectedNoteText: this.searchOptionsController.includeProtectedContents,
+    }
+    const collection = {
+      elementsReferencingElement: (element: { uuid: string }, contentType?: string) =>
+        this.itemManager.itemsReferencingItem(element, contentType),
+    }
+    const textMatches = candidates.filter(
+      (item) =>
+        !seen.has(item.uuid) &&
+        itemMatchesQuery(item as unknown as SearchableDecryptedItem, searchQuery, collection as never),
+    )
+    return [...ranked, ...textMatches]
   }
 
   private shouldLeaveSelectionUnchanged = (activeController: NoteViewController | FileViewController | undefined) => {
@@ -652,6 +717,9 @@ export class ItemListController
       tags.push(tag)
     }
 
+    /** Semantic search ranks the whole view itself (see isSemanticQuery), so the text filter is left out */
+    const filterQuery = this.isSemanticQuery ? '' : searchText
+
     const criteria: NotesAndFilesDisplayControllerOptions = {
       sortBy: this.displayOptions.sortBy,
       sortDirection: this.displayOptions.sortDirection,
@@ -662,7 +730,7 @@ export class ItemListController
       includePinned: this.displayOptions.includePinned,
       includeProtected: this.displayOptions.includeProtected,
       searchQuery: {
-        query: searchText,
+        query: filterQuery,
         includeProtectedNoteText: this.searchOptionsController.includeProtectedContents,
         noteTitleOnly: this.searchOptionsController.noteTitleOnly,
         tagFilters:

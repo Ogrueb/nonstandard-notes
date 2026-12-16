@@ -3,7 +3,8 @@
 Offline semantic search for notes, for the Nonstandard Notes fork. Retrieval only: no text generation.
 
 It has no runtime dependencies and does not load a model by itself. The app (or the evaluation in Node) passes in an
-`Embedder`. This package is not yet used by the app: wiring it into the notes list is a later patch.
+`Embedder`. The web app uses it in `src/javascripts/SemanticSearch/` (patch S), with the worker and model built by
+`packages/web/semantic-assets/build.sh`.
 
 ## What is in it
 
@@ -13,7 +14,7 @@ It has no runtime dependencies and does not load a model by itself. The app (or 
 | Chunking | `Text/Chunk.ts` | Splits a note into chunks of about 800 characters (about 200 tokens), by paragraph, then sentence, then word, with a small overlap. Every chunk starts with the title. |
 | Keyword search | `Keyword/` | BM25 over whole notes, title weighted twice, light English stemming, accents folded. |
 | Vector search | `Vector/VectorStore.ts` | Brute-force cosine over chunk vectors. A note scores as its best chunk. |
-| Hybrid ranking | `Search/Fusion.ts` | Reciprocal rank fusion of the keyword and vector lists. |
+| Hybrid ranking | `Search/Fusion.ts` | Reciprocal rank fusion of the keyword and vector lists, optionally with a light recency list (`SearchOptions.recency`, off by default: it did not help on the corpus). |
 | Index | `Search/SemanticIndex.ts` | Keeps both indexes in step with the notes. Keyword updates are immediate; embedding is queued and done in steps. Serialises to bytes with no note text. |
 | Background indexing and storage | `Search/SemanticSearchService.ts` | Indexes in short slices, saves the index encrypted (AES-256-GCM), resumes after a restart. |
 | Embedders | `Embedder/` | `TransformersEmbedder` (Transformers.js, local files only), `HashingEmbedder` (tests). Model profiles for all-MiniLM-L6-v2, bge-small-en-v1.5 and e5-small-v2, with their query prefixes. |
