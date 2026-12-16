@@ -61,6 +61,36 @@ function xhrFetch(url) {
 
 const nativeFetch = self.fetch.bind(self)
 
+/**
+ * Android WebView: a worker can't read file:///android_asset/ (fetch and XHR both fail), but the page can.
+ * proxyFetch asks the page to read the file and send the bytes back.
+ */
+let nextId = 0
+const pending = new Map()
+function proxyFetch(url) {
+  return new Promise((resolve, reject) => {
+    const id = ++nextId
+    pending.set(id, { resolve, reject, url: String(url) })
+    self.postMessage({ type: 'fetch', id, url: String(url) })
+  })
+}
+function onFetchReply(d) {
+  const p = pending.get(d.id)
+  if (!p) return
+  pending.delete(d.id)
+  if (!d.ok) return p.resolve(new Response(null, { status: 404 }))
+  const u = p.url
+  p.resolve(
+    new Response(d.buf, {
+      status: 200,
+      headers: {
+        'content-length': String(d.buf.byteLength),
+        'content-type': u.endsWith('.wasm') ? 'application/wasm' : u.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+      },
+    }),
+  )
+}
+
 async function probe(base) {
   const url = base + 'models/minilm/config.json'
   const out = {}
@@ -86,6 +116,7 @@ const median = (a) => {
 
 self.onmessage = async (e) => {
   const c = e.data
+  if (c.type === 'fetchReply') return onFetchReply(c)
   if (c.type === 'probe') {
     self.postMessage({ type: 'probe', ...(await probe(c.base)) })
     return
@@ -106,8 +137,14 @@ self.onmessage = async (e) => {
     if ('useWasmCache' in env) env.useWasmCache = false
     // Object form: only the .wasm is fetched; the JS glue built into worker.js is used (no dynamic import of an .mjs)
     env.backends.onnx.wasm.wasmPaths = { wasm: c.base + 'ort/ort-wasm-simd-threaded.wasm' }
+    // The page can pass the wasm bytes in, so the worker never has to read the file itself
+    if (c.wasmBinary) env.backends.onnx.wasm.wasmBinary = c.wasmBinary
     env.backends.onnx.wasm.numThreads = c.threads || 1
     env.backends.onnx.wasm.proxy = false
+    if (c.fetchMode === 'proxy') {
+      env.fetch = proxyFetch
+      self.fetch = proxyFetch
+    }
     if (c.fetchMode === 'xhr') {
       env.fetch = xhrFetch
       self.fetch = xhrFetch

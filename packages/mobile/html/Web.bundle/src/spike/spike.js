@@ -37,13 +37,42 @@
     return new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))
   }
 
-  function talk(w, msg, timeoutMs) {
+  function xhrBuf(url) {
+    return new Promise(function (res, rej) {
+      var x = new XMLHttpRequest()
+      x.open('GET', url)
+      x.responseType = 'arraybuffer'
+      x.onload = function () {
+        if (x.response && x.response.byteLength && (x.status === 200 || x.status === 0)) res(x.response)
+        else rej(new Error('status ' + x.status))
+      }
+      x.onerror = function () {
+        rej(new Error('xhr ' + url))
+      }
+      x.send()
+    })
+  }
+
+  /** The worker can't read the bundled files on Android; the page reads them and transfers the bytes */
+  function serveFile(w, d) {
+    xhrBuf(d.url).then(
+      function (buf) {
+        w.postMessage({ type: 'fetchReply', id: d.id, ok: true, buf: buf }, [buf])
+      },
+      function () {
+        w.postMessage({ type: 'fetchReply', id: d.id, ok: false })
+      },
+    )
+  }
+
+  function talk(w, msg, timeoutMs, transfer) {
     return new Promise(function (res) {
       var to = setTimeout(function () {
         res({ ok: false, error: 'timeout after ' + timeoutMs + ' ms' })
       }, timeoutMs)
       w.onmessage = function (e) {
         if (e.data.type === 'step') return step(e.data.text)
+        if (e.data.type === 'fetch') return serveFile(w, e.data)
         clearTimeout(to)
         res(e.data)
       }
@@ -51,7 +80,7 @@
         clearTimeout(to)
         res({ ok: false, error: 'worker error: ' + (e.message || 'unknown (often a load failure)') })
       }
-      w.postMessage(msg)
+      w.postMessage(msg, transfer || [])
     })
   }
 
@@ -143,11 +172,11 @@
     }
 
     // 2. Full run: try the plain setup first, then the fallbacks, until one passes
+    // On Android (2026-12-16) a file:// worker doesn't start and a blob worker can't read file:// at all,
+    // so the page reads the files for the worker and hands it the ORT wasm bytes.
     var plans = [
-      { label: 'direct worker + fetch', worker: 'direct', fetchMode: 'fetch' },
-      { label: 'direct worker + xhr', worker: 'direct', fetchMode: 'xhr' },
-      { label: 'blob worker + fetch', worker: 'blob', fetchMode: 'fetch' },
-      { label: 'blob worker + xhr', worker: 'blob', fetchMode: 'xhr' },
+      { label: 'blob worker + page reads files', worker: 'blob', fetchMode: 'proxy' },
+      { label: 'direct worker + page reads files', worker: 'direct', fetchMode: 'proxy' },
     ]
     results.runs = []
     for (var i = 0; i < plans.length; i++) {
@@ -155,8 +184,17 @@
       step('run: ' + p.label)
       var heapBefore = performance.memory ? performance.memory.usedJSHeapSize : null
       try {
+        var t0 = performance.now()
+        var wasm = await xhrBuf(base + 'ort/ort-wasm-simd-threaded.wasm')
+        var wasmReadMs = Math.round(performance.now() - t0)
         w = await startWorker(p.worker)
-        var r = await talk(w, { type: 'run', label: p.label, base: base, fetchMode: p.fetchMode, threads: 1, n: 16 }, 300000)
+        var r = await talk(
+          w,
+          { type: 'run', label: p.label, base: base, fetchMode: p.fetchMode, threads: 1, n: 16, wasmBinary: wasm },
+          300000,
+          [wasm],
+        )
+        r.pageReadWasmMs = wasmReadMs
         w.terminate()
       } catch (e) {
         r = { cfg: p.label, ok: false, error: 'start failed: ' + e }
