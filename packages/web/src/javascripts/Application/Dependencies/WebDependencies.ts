@@ -277,6 +277,10 @@ export class WebDependencies extends DependencyContainer {
           identifier: application.identifier,
           isLaunched: () => application.isLaunched(),
           isDatabaseLoaded: () => application.sync.isDatabaseLoaded(),
+          observeActiveEditor: (callback) =>
+            this.get<ItemGroupController>(Web_TYPES.ItemGroupController).addActiveControllerChangeObserver(() =>
+              callback(),
+            ),
         },
         application.events,
       )

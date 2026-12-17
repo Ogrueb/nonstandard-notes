@@ -32,6 +32,14 @@ const DatabasePrefix = 'nsn-semantic-search-'
 /** Results taken from the index for one query, before the plain text matches are appended */
 const ResultLimit = 30
 
+/**
+ * Edits to an existing note reach the index at most this long after the first unindexed save, or sooner when the
+ * open note changes or closes, the app goes to the background, or a search runs. The editor saves about every 0.7 s
+ * while typing; indexing each save would re-tokenise the whole note (tens of ms for a 100 KB note on a phone) and
+ * restart its embedding again and again.
+ */
+const EditDelayMs = 30_000
+
 export type SemanticSearchPhase = 'off' | 'starting' | 'indexing' | 'paused' | 'ready' | 'error'
 
 export interface SemanticSearchDependencies {
@@ -47,6 +55,10 @@ export interface SemanticSearchDependencies {
   createEmbedder?: (assets: SemanticAssets) => StoppableEmbedder
   /** For tests: the index storage. Default: IndexedDB, one database per workspace. */
   createStore?: (databaseName: string) => DestroyableIndexStore
+  /** Calls back when the open note changes or closes. Returns a function that stops it. */
+  observeActiveEditor?: (callback: () => void) => () => void
+  /** For tests: the edit delay in ms */
+  editDelayMs?: number
 }
 
 export type StoppableEmbedder = Embedder & { stop(): void }
@@ -85,6 +97,10 @@ export class SemanticSearchController extends AbstractViewController implements 
   private reconciled = false
   /** Changed since the last save by something other than indexing (which saves by itself) */
   private unsaved = false
+  /** Edited notes waiting for EditDelayMs, newest version of each */
+  private deferred = new Map<string, SNNote>()
+  private deferTimer?: ReturnType<typeof setTimeout>
+  private stopEditorObserver?: () => void
 
   constructor(
     private deps: SemanticSearchDependencies,
@@ -153,12 +169,14 @@ export class SemanticSearchController extends AbstractViewController implements 
     if (!this.index) {
       return []
     }
+    this.flushDeferred()
     return this.index.search(query, { mode: 'hybrid', limit: ResultLimit, allow })
   }
 
   /** The app went to the background (mobile): stop indexing and save */
   pause = async (): Promise<void> => {
     this.backgrounded = true
+    this.flushDeferred()
     const service = this.service
     if (service?.isIndexing) {
       this.unsaved = false
@@ -190,6 +208,8 @@ export class SemanticSearchController extends AbstractViewController implements 
   }
 
   override deinit(): void {
+    this.clearDeferred()
+    this.stopEditorObserver?.()
     this.stopStream?.()
     this.embedder?.stop()
     void this.service?.stop()
@@ -266,17 +286,35 @@ export class SemanticSearchController extends AbstractViewController implements 
       if (!index) {
         return
       }
-      for (const note of [...changed, ...inserted]) {
-        this.apply(note)
+      let applied = false
+      for (const note of inserted) {
+        this.deferred.delete(note.uuid)
+        applied = this.apply(note) || applied
+      }
+      for (const note of changed) {
+        if (note.protected) {
+          // Leaves the index at once
+          this.deferred.delete(note.uuid)
+          applied = this.apply(note) || applied
+        } else {
+          this.defer(note)
+        }
       }
       for (const item of removed) {
+        this.deferred.delete(item.uuid)
         index.remove(item.uuid)
+        applied = true
+      }
+      if (!applied) {
+        return
       }
       this.service?.markDirty()
       this.unsaved = true
       this.updateStatus()
       this.kick()
     })
+
+    this.stopEditorObserver = this.deps.observeActiveEditor?.(() => this.flushDeferred())
 
     this.reconciled = false
     if (this.deps.isDatabaseLoaded()) {
@@ -286,16 +324,54 @@ export class SemanticSearchController extends AbstractViewController implements 
     this.kick()
   }
 
-  /** Adds or updates one note, or removes it if it is protected */
-  private apply(note: SNNote): void {
-    if (!this.index) {
+  private defer(note: SNNote): void {
+    this.deferred.set(note.uuid, note)
+    if (!this.deferTimer) {
+      this.deferTimer = setTimeout(() => this.flushDeferred(), this.deps.editDelayMs ?? EditDelayMs)
+    }
+  }
+
+  /** Indexes the edits waiting for the edit delay now */
+  flushDeferred = (): void => {
+    if (this.deferTimer) {
+      clearTimeout(this.deferTimer)
+      this.deferTimer = undefined
+    }
+    if (!this.index || this.deferred.size === 0) {
       return
+    }
+    const notes = [...this.deferred.values()]
+    this.deferred.clear()
+    let changed = false
+    for (const note of notes) {
+      changed = this.apply(note) || changed
+    }
+    if (changed) {
+      this.service?.markDirty()
+      this.unsaved = true
+    }
+    this.updateStatus()
+    this.kick()
+  }
+
+  private clearDeferred(): void {
+    if (this.deferTimer) {
+      clearTimeout(this.deferTimer)
+      this.deferTimer = undefined
+    }
+    this.deferred.clear()
+  }
+
+  /** Adds or updates one note, or removes it if it is protected. Returns whether the index changed. */
+  private apply(note: SNNote): boolean {
+    if (!this.index) {
+      return false
     }
     if (note.protected) {
       this.index.remove(note.uuid)
-    } else {
-      this.index.upsert(toIndexable(note))
+      return true
     }
+    return this.index.upsert(toIndexable(note))
   }
 
   /**
@@ -381,6 +457,10 @@ export class SemanticSearchController extends AbstractViewController implements 
   private async shutdown(): Promise<void> {
     await this.starting
     this.starting = undefined
+    // Notes left waiting are picked up by the reconcile when it starts again
+    this.clearDeferred()
+    this.stopEditorObserver?.()
+    this.stopEditorObserver = undefined
     this.stopStream?.()
     this.stopStream = undefined
     if (this.service && this.unsaved && !this.service.isIndexing) {
