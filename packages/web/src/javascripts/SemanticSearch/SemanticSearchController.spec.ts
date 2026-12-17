@@ -74,6 +74,7 @@ function setup(shared?: { items: FakeItems; storage: FakeStorage; store: TestSto
   const embedder = Object.assign(new HashingEmbedder(384), { stop: jest.fn(), modelId: 'all-MiniLM-L6-v2/q8/mean' })
   const bus = new InternalEventBus()
   const editorObservers: Array<() => void> = []
+  const openNote: { uuid?: string } = {}
   const deps: SemanticSearchDependencies = {
     items: items as unknown as SemanticSearchDependencies['items'],
     storage: storage as unknown as StorageServiceInterface,
@@ -84,15 +85,19 @@ function setup(shared?: { items: FakeItems; storage: FakeStorage; store: TestSto
     createEmbedder: () => embedder,
     createStore: () => store,
     editDelayMs: 20,
-    observeActiveEditor: (callback) => {
+    openNoteUuid: () => openNote.uuid,
+    observeOpenNote: (callback) => {
       editorObservers.push(callback)
       return () => undefined
     },
   }
   const controller = new SemanticSearchController(deps, bus)
   const launch = () => bus.publishSync({ type: ApplicationEvent.Launched, payload: undefined }, InternalEventPublishStrategy.SEQUENCE)
-  const closeEditor = () => editorObservers.forEach((c) => c())
-  return { controller, items, storage, store, embedder, launch, closeEditor }
+  const openEditor = (uuid?: string) => {
+    openNote.uuid = uuid
+    editorObservers.forEach((c) => c())
+  }
+  return { controller, items, storage, store, embedder, launch, openEditor }
 }
 
 async function settle(controller: SemanticSearchController) {
@@ -149,36 +154,35 @@ describe('SemanticSearchController', () => {
     expect(t.controller.notes).toBe(0)
   })
 
-  it('indexes an edited note once, after the edit delay or when the note closes', async () => {
+  it('does not index the open note until it is closed, and indexes other changes after the delay', async () => {
     const t = setup()
     ;[bees, bread].forEach((n) => t.items.notes.set(n.uuid, n))
     await t.launch()
     t.controller.setEnabled(true)
     await settle(t.controller)
     const before = t.embedder.calls
-    const deps = (t.controller as unknown as { deps: SemanticSearchDependencies }).deps
-    deps.editDelayMs = 60_000
 
-    // Typing: many saves, none indexed yet
+    // Typing in the open note: many saves, nothing indexed, even after the delay and a search
+    t.openEditor('bread')
     for (const text of ['S', 'So', 'Sou', 'Sourdough starter fed']) {
       t.items.save({ ...bread, text })
     }
-    await new Promise((r) => setTimeout(r, 30))
-    expect(t.embedder.calls - before).toBe(0)
-
-    // Closing the note indexes its last version, once
-    t.closeEditor()
+    await new Promise((r) => setTimeout(r, 60))
+    await t.controller.search('banana', () => true)
     await settle(t.controller)
-    expect(t.embedder.calls - before).toBe(1)
-    expect((await t.controller.search('sourdough', () => true))[0].uuid).toBe('bread')
+    expect(t.embedder.calls - before).toBe(1) // the query only
 
-    // Or the delay runs out (the search above embedded its query: one more call)
-    deps.editDelayMs = 20
-    t.items.save({ ...bread, text: 'Rye loaf, long cold proof.' })
+    // A change to another note (sync) is indexed after the delay
+    t.items.save({ ...bees, text: 'Swarm caught in the plum tree.' })
     await new Promise((r) => setTimeout(r, 60))
     await settle(t.controller)
+    expect(t.embedder.calls - before).toBe(2)
+
+    // Closing the note indexes its last version, once
+    t.openEditor(undefined)
+    await settle(t.controller)
     expect(t.embedder.calls - before).toBe(3)
-    expect((await t.controller.search('rye', () => true))[0].uuid).toBe('bread')
+    expect((await t.controller.search('sourdough', () => true))[0].uuid).toBe('bread')
   })
 
   it('takes a note out of the index at once when it is protected', async () => {
@@ -187,8 +191,7 @@ describe('SemanticSearchController', () => {
     await t.launch()
     t.controller.setEnabled(true)
     await settle(t.controller)
-    const deps = (t.controller as unknown as { deps: SemanticSearchDependencies }).deps
-    deps.editDelayMs = 60_000
+    t.openEditor('bees')
     t.items.save({ ...bees, protected: true })
     expect(t.controller.notes).toBe(0)
   })

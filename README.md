@@ -61,7 +61,7 @@ The commits form two useful cut points:
 - **Third-party editor plugins are not stored.** Editors installed as plugins from an address still load from their authors' hosts each time, as in the stock app. They do not work offline, and a backup restores only their plugin entries, not their files. An editor consists of several files served to its own frame, which the single-file theme storage does not cover. The editors that come with the app (Super, Plain Text, and bundled ones such as Authenticator and Sheets) are not affected. See "Possible enhancements".
 - **Semantic search** (patch S):
   - It is off until you turn it on in the search filters. The first index takes a while (about 4 to 5 minutes per 1,000 notes on the test phone, estimated), runs only while the app is open, and resumes where it stopped. Until it is done, the notes already indexed are ranked and the rest are still found by their words.
-  - Edits to a note reach the index when the note is closed, or at most 30 seconds after you start typing (sooner if you search or leave the app), not on every save.
+  - The note open in the editor is not indexed while it is open, only once you leave it (on a phone, back to the list) or open another. On a tablet or the desktop, where the list and the editor show side by side, a search therefore uses the open note's last indexed version. Changes from sync are indexed within 30 seconds.
   - Protected notes are never indexed: they are found only by the plain text search, as before. Quoted queries and "Search titles only" use the plain text search too.
   - The index stays on the device: it is neither synced nor in backups. Each device builds its own.
   - The model is English only, and adds about 37 MB to the app.

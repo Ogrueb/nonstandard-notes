@@ -1,3 +1,5 @@
+import { reaction } from 'mobx'
+import { AppPaneId } from '@/Components/Panes/AppPaneMetadata'
 import {
   ArchiveManager,
   AutolockService,
@@ -277,10 +279,26 @@ export class WebDependencies extends DependencyContainer {
           identifier: application.identifier,
           isLaunched: () => application.isLaunched(),
           isDatabaseLoaded: () => application.sync.isDatabaseLoaded(),
-          observeActiveEditor: (callback) =>
-            this.get<ItemGroupController>(Web_TYPES.ItemGroupController).addActiveControllerChangeObserver(() =>
-              callback(),
-            ),
+          openNoteUuid: () => {
+            const panes = this.get<PaneController>(Web_TYPES.PaneController).panes
+            if (!panes.includes(AppPaneId.Editor)) {
+              return undefined
+            }
+            return this.get<ItemGroupController>(Web_TYPES.ItemGroupController).activeItemViewController?.item?.uuid
+          },
+          observeOpenNote: (callback) => {
+            const stopPanes = reaction(
+              () => this.get<PaneController>(Web_TYPES.PaneController).panes.includes(AppPaneId.Editor),
+              () => callback(),
+            )
+            const stopItems = this.get<ItemGroupController>(
+              Web_TYPES.ItemGroupController,
+            ).addActiveControllerChangeObserver(() => callback())
+            return () => {
+              stopPanes()
+              stopItems()
+            }
+          },
         },
         application.events,
       )

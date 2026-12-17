@@ -33,10 +33,11 @@ const DatabasePrefix = 'nsn-semantic-search-'
 const ResultLimit = 30
 
 /**
- * Edits to an existing note reach the index at most this long after the first unindexed save, or sooner when the
- * open note changes or closes, the app goes to the background, or a search runs. The editor saves about every 0.7 s
- * while typing; indexing each save would re-tokenise the whole note (tens of ms for a 100 KB note on a phone) and
- * restart its embedding again and again.
+ * The note open in the editor is not indexed while it is open: the editor saves about every 0.7 s while typing, and
+ * indexing each save would re-tokenise the whole note (tens of ms for a 100 KB note on a phone, on the main thread)
+ * and restart its embedding again and again. Its last version is indexed when it is closed (on a phone, when the
+ * editor pane is left) or another note is opened. Changes to other notes (sync, for example) are indexed at most
+ * this long after they arrive, or sooner when a search runs or the app goes to the background.
  */
 const EditDelayMs = 30_000
 
@@ -55,8 +56,10 @@ export interface SemanticSearchDependencies {
   createEmbedder?: (assets: SemanticAssets) => StoppableEmbedder
   /** For tests: the index storage. Default: IndexedDB, one database per workspace. */
   createStore?: (databaseName: string) => DestroyableIndexStore
-  /** Calls back when the open note changes or closes. Returns a function that stops it. */
-  observeActiveEditor?: (callback: () => void) => () => void
+  /** The note shown in the editor, if any */
+  openNoteUuid?: () => string | undefined
+  /** Calls back when the note shown in the editor changes or closes. Returns a function that stops it. */
+  observeOpenNote?: (callback: () => void) => () => void
   /** For tests: the edit delay in ms */
   editDelayMs?: number
 }
@@ -97,7 +100,7 @@ export class SemanticSearchController extends AbstractViewController implements 
   private reconciled = false
   /** Changed since the last save by something other than indexing (which saves by itself) */
   private unsaved = false
-  /** Edited notes waiting for EditDelayMs, newest version of each */
+  /** Changed notes waiting: the open note until it closes, others for EditDelayMs. Newest version of each. */
   private deferred = new Map<string, SNNote>()
   private deferTimer?: ReturnType<typeof setTimeout>
   private stopEditorObserver?: () => void
@@ -314,7 +317,7 @@ export class SemanticSearchController extends AbstractViewController implements 
       this.kick()
     })
 
-    this.stopEditorObserver = this.deps.observeActiveEditor?.(() => this.flushDeferred())
+    this.stopEditorObserver = this.deps.observeOpenNote?.(() => this.flushDeferred())
 
     this.reconciled = false
     if (this.deps.isDatabaseLoaded()) {
@@ -326,12 +329,12 @@ export class SemanticSearchController extends AbstractViewController implements 
 
   private defer(note: SNNote): void {
     this.deferred.set(note.uuid, note)
-    if (!this.deferTimer) {
+    if (note.uuid !== this.deps.openNoteUuid?.() && !this.deferTimer) {
       this.deferTimer = setTimeout(() => this.flushDeferred(), this.deps.editDelayMs ?? EditDelayMs)
     }
   }
 
-  /** Indexes the edits waiting for the edit delay now */
+  /** Indexes the waiting changes now, except those to the note that is still open */
   flushDeferred = (): void => {
     if (this.deferTimer) {
       clearTimeout(this.deferTimer)
@@ -340,8 +343,11 @@ export class SemanticSearchController extends AbstractViewController implements 
     if (!this.index || this.deferred.size === 0) {
       return
     }
-    const notes = [...this.deferred.values()]
-    this.deferred.clear()
+    const open = this.deps.openNoteUuid?.()
+    const notes = [...this.deferred.values()].filter((note) => note.uuid !== open)
+    for (const note of notes) {
+      this.deferred.delete(note.uuid)
+    }
     let changed = false
     for (const note of notes) {
       changed = this.apply(note) || changed
