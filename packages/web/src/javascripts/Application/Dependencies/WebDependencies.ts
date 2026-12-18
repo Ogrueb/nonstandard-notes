@@ -1,3 +1,5 @@
+import { reaction } from 'mobx'
+import { AppPaneId } from '@/Components/Panes/AppPaneMetadata'
 import {
   ArchiveManager,
   AutolockService,
@@ -38,6 +40,7 @@ import { HistoryModalController } from '@/Controllers/NoteHistory/HistoryModalCo
 import { ImportModalController } from '@/Components/ImportModal/ImportModalController'
 import { ApplicationEventObserver } from '@/Event/ApplicationEventObserver'
 import { SearchOptionsController } from '@/Controllers/SearchOptionsController'
+import { SemanticSearchController } from '@/SemanticSearch/SemanticSearchController'
 import { LinkingController } from '@/Controllers/LinkingController'
 import { SyncStatusController } from '@/Controllers/SyncStatusController'
 import { ActionsMenuController } from '@/Controllers/ActionsMenuController'
@@ -268,8 +271,45 @@ export class WebDependencies extends DependencyContainer {
       return new GetItemTags(application.items)
     })
 
+    this.bind(Web_TYPES.SemanticSearchController, () => {
+      return new SemanticSearchController(
+        {
+          items: application.items,
+          storage: application.storage,
+          identifier: application.identifier,
+          isLaunched: () => application.isLaunched(),
+          isDatabaseLoaded: () => application.sync.isDatabaseLoaded(),
+          openNoteUuid: () => {
+            const panes = this.get<PaneController>(Web_TYPES.PaneController).panes
+            if (!panes.includes(AppPaneId.Editor)) {
+              return undefined
+            }
+            return this.get<ItemGroupController>(Web_TYPES.ItemGroupController).activeItemViewController?.item?.uuid
+          },
+          observeOpenNote: (callback) => {
+            const stopPanes = reaction(
+              () => this.get<PaneController>(Web_TYPES.PaneController).panes.includes(AppPaneId.Editor),
+              () => callback(),
+            )
+            const stopItems = this.get<ItemGroupController>(
+              Web_TYPES.ItemGroupController,
+            ).addActiveControllerChangeObserver(() => callback())
+            return () => {
+              stopPanes()
+              stopItems()
+            }
+          },
+        },
+        application.events,
+      )
+    })
+
     this.bind(Web_TYPES.SearchOptionsController, () => {
-      return new SearchOptionsController(application.protections, application.events)
+      return new SearchOptionsController(
+        application.protections,
+        application.events,
+        this.get<SemanticSearchController>(Web_TYPES.SemanticSearchController),
+      )
     })
 
     this.bind(Web_TYPES.LinkingController, () => {

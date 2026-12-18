@@ -2,7 +2,7 @@
 //
 // node eval/evaluate.mjs --lib <built dist> --runtime <dir> --corpus <dir> [--out results.json]
 //   [--models all-MiniLM-L6-v2,bge-small-en-v1.5] [--chunks 400,800,1200,1600] [--reranker ms-marco-MiniLM-L-6-v2]
-//   [--rerank-depth 20] [--vector-weight 1] [--cache <dir>]
+//   [--rerank-depth 20] [--vector-weight 1] [--recency 0.3,0.5] [--recency-when always|time-words] [--cache <dir>]
 //
 // <runtime> holds node_modules/@huggingface/transformers (4.3.2) and models/<name>/ for every model named
 // (config.json, tokenizer.json, tokenizer_config.json, onnx/model_quantized.onnx, or onnx/model.onnx for an fp32
@@ -39,12 +39,20 @@ const chunkSizes = (args.chunks || '800').split(',').map(Number)
 const rerankDepth = Number(args['rerank-depth'] || 20)
 const DEFAULT_CHUNK = 800
 const searchOpts = args['vector-weight'] ? { vectorWeight: Number(args['vector-weight']) } : {}
+// --recency 0.3[,0.5,...] adds hybrid runs with a recency list of that weight; --recency-when always|time-words
+const recencyWeights = args.recency ? args.recency.split(',').map(Number) : []
+const recencyWhen = args['recency-when'] || 'always'
 
 // ---------- corpus ----------
 const backup = JSON.parse(fs.readFileSync(path.join(corpus, 'corpus-backup.json'), 'utf8'))
 const notes = backup.items
   .filter((i) => i.content_type === 'Note')
   .map((i) => ({ uuid: i.uuid, title: i.content.title, text: i.content.text, noteType: i.content.noteType }))
+const noteTime = new Map(
+  backup.items
+    .filter((i) => i.content_type === 'Note')
+    .map((i) => [i.uuid, Date.parse(i.content.appData?.['org.standardnotes.sn']?.client_updated_at || i.updated_at)]),
+)
 const noteById = new Map(notes.map((n) => [n.uuid, n]))
 const allQuestions = JSON.parse(fs.readFileSync(path.join(corpus, 'questions.json'), 'utf8')).questions
 const questions = allQuestions.filter((q) => q.relevant_notes.length)
@@ -203,13 +211,18 @@ for (const name of models) {
       reranker = reranker || (await loadReranker(args.reranker))
       modes.push('rerank')
     }
-    for (const mode of modes) {
-      const r = await evaluate(index, mode, searchOpts)
-      report.configs.push({ model: mode === 'keyword' ? null : name, chunkChars: mode === 'keyword' ? null : maxChars, chunks, mode, vectorWeight: searchOpts.vectorWeight ?? 1, reranker: mode === 'rerank' ? `${reranker.name} (${reranker.dtype}), top ${rerankDepth}` : null, ...r })
+    const runs = modes.map((mode) => ({ mode, opts: searchOpts, label: mode }))
+    for (const weight of recencyWeights) {
+      const recency = { timeOf: (uuid) => noteTime.get(uuid), weight, when: recencyWhen }
+      runs.push({ mode: 'hybrid', opts: { ...searchOpts, recency }, label: `hyb+r${weight}`, recency: { weight, when: recencyWhen } })
+    }
+    for (const { mode, opts, label, recency } of runs) {
+      const r = await evaluate(index, mode, opts)
+      report.configs.push({ model: mode === 'keyword' ? null : name, chunkChars: mode === 'keyword' ? null : maxChars, chunks, mode, vectorWeight: searchOpts.vectorWeight ?? 1, recency: recency ?? null, reranker: mode === 'rerank' ? `${reranker.name} (${reranker.dtype}), top ${rerankDepth}` : null, ...r })
       const g = r.byGroup
       console.log(
-        `${mode.padEnd(8)} R@5 ${r.all.recall5.toFixed(3)}  hit@10 ${r.all.hit10.toFixed(3)}  MRR ${r.all.mrr.toFixed(3)}  ${r.msPerQuery.toFixed(0)} ms/q${r.pairsPerQuery ? ` ${r.pairsPerQuery.toFixed(1)} pairs/q` : ''} | ` +
-          GROUPS.map((k) => `${k} ${g[k].hit10.toFixed(2)}`).join(' '),
+        `${label.padEnd(10)} R@5 ${r.all.recall5.toFixed(3)}  hit@10 ${r.all.hit10.toFixed(3)}  MRR ${r.all.mrr.toFixed(3)}  ${r.msPerQuery.toFixed(0)} ms/q${r.pairsPerQuery ? ` ${r.pairsPerQuery.toFixed(1)} pairs/q` : ''} | ` +
+          GROUPS.map((k) => `${k} ${g[k].hit10.toFixed(2)}/${g[k].mrr.toFixed(2)}`).join(' '),
       )
     }
   }

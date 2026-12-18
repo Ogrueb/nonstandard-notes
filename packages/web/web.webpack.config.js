@@ -26,6 +26,14 @@ module.exports = (env) => {
 
   if (process.env.BUILD_TARGET !== 'clipper') {
     copyPluginPatterns.push({ from: 'src/components', to: 'components' })
+    /** Nonstandard Notes: semantic search worker, model and ONNX Runtime, built by semantic-assets/build.sh */
+    copyPluginPatterns.push({
+      from: 'semantic-assets/dist',
+      to: 'semantic',
+      noErrorOnMissing: true,
+      /** Already minified (as ASCII, which a file:// page needs); terser must not touch it */
+      info: { minimized: true },
+    })
   }
 
   return {

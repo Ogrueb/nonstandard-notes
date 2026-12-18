@@ -65,6 +65,26 @@ longer than 400 characters, and none is longer than 800. Overlap is 15 percent o
   corpus in Node; roughly 11 minutes instead of 4.5 on the phone for 1,563 chunks), and a 34 MB model against 23 MB.
   Queries take 7 ms against 4 ms in Node.
 
+### Recency tie-break (17 December 2026)
+
+`SearchOptions.recency` adds a third list to the fusion that ranks the candidates newest first, with a small weight.
+MiniLM, hybrid, 800-character chunks; hit@10 and MRR@10, overall and for the 15 "current" questions:
+
+| Recency | Applied to | hit@10 | MRR@10 | current hit@10 | current MRR |
+|---|---|---:|---:|---:|---:|
+| none | | 0.903 | 0.688 | 0.60 | 0.43 |
+| 0.1 | every query | 0.895 | 0.686 | 0.60 | 0.42 |
+| 0.3 | every query | 0.898 | 0.664 | 0.60 | 0.43 |
+| 0.5 | every query | 0.892 | 0.626 | 0.60 | 0.47 |
+| 1 | every query | 0.879 | 0.527 | 0.60 | 0.46 |
+| 0.3 | queries with time words ("now", "current", "latest", ...) | 0.906 | 0.688 | 0.60 | 0.42 |
+| 1 | queries with time words | 0.903 | 0.688 | 0.60 | 0.41 |
+
+It doesn't help. Most "current" misses are retrieval misses, not ordering: the note with the newest value often
+doesn't share words or meaning with the question (for example "What is Ines training for now?" against a note titled
+"2027 race"), so it is not among the candidates at all. Applied to every query it pushes old but right notes down. The
+app leaves it off. Run with `--recency 0.3,1 --recency-when time-words`.
+
 ## Models used
 
 Hugging Face is not reachable from the workspace where this was run, so the files came from npm repackagings:

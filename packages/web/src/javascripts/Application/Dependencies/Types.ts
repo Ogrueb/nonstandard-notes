@@ -37,6 +37,7 @@ export const Web_TYPES = {
   PurchaseFlowController: Symbol.for('PurchaseFlowController'),
   QuickSettingsController: Symbol.for('QuickSettingsController'),
   SearchOptionsController: Symbol.for('SearchOptionsController'),
+  SemanticSearchController: Symbol.for('SemanticSearchController'),
   SubscriptionController: Symbol.for('SubscriptionController'),
   SyncStatusController: Symbol.for('SyncStatusController'),
   ToastService: Symbol.for('ToastService'),

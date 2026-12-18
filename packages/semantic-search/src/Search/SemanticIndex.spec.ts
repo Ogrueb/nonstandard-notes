@@ -1,4 +1,4 @@
-import { SemanticIndex, contentHash } from './SemanticIndex'
+import { SemanticIndex, asksAboutPresent, contentHash } from './SemanticIndex'
 import { HashingEmbedder } from '../Embedder/HashingEmbedder'
 import { Embedder } from '../Embedder/Embedder'
 
@@ -167,5 +167,90 @@ describe('SemanticIndex', () => {
   it('hashes text stably', () => {
     expect(contentHash('abc')).toBe(contentHash('abc'))
     expect(contentHash('abc')).not.toBe(contentHash('abd'))
+  })
+
+  it('recency list moves the newer of two equal notes up, and only for time words when asked', async () => {
+    const index = new SemanticIndex(new HashingEmbedder(128))
+    const old = { uuid: 'a-old', title: 'Salary', text: 'My salary is 90,000.' }
+    const recent = { uuid: 'b-new', title: 'Salary', text: 'My salary is 95,000.' }
+    index.reconcile([old, recent])
+    await index.indexPending()
+    const time = new Map([
+      ['a-old', 1000],
+      ['b-new', 2000],
+    ])
+    const recency = { timeOf: (id: string) => time.get(id), weight: 3 }
+    const plain = await index.search('salary', { mode: 'hybrid' })
+    const boosted = await index.search('salary', { mode: 'hybrid', recency })
+    expect(boosted[0].uuid).toBe('b-new')
+    expect(boosted[0].score).toBeGreaterThan(plain.find((r) => r.uuid === 'b-new')!.score)
+    const gated = { ...recency, when: 'time-words' as const }
+    expect((await index.search('salary', { mode: 'hybrid', recency: gated })).map((r) => r.score)).toEqual(
+      plain.map((r) => r.score),
+    )
+    expect((await index.search('salary now', { mode: 'hybrid', recency: gated }))[0].uuid).toBe('b-new')
+    expect(asksAboutPresent('Where does she live these days?')).toBe(true)
+    expect(asksAboutPresent('Where did she live in 2020?')).toBe(false)
+  })
+
+  it('an upsert with unchanged text does not restart a note that is being embedded', async () => {
+    const embedder = new HashingEmbedder(64)
+    const index = new SemanticIndex(embedder)
+    index.upsert(notes[0])
+    const step = index.indexPending()
+    index.upsert({ ...notes[0] })
+    await step
+    expect(index.hasPending).toBe(false)
+    expect(embedder.calls).toBe(1)
+  })
+
+  it('retries a note whose embedding fails, then skips it and goes on', async () => {
+    const inner = new HashingEmbedder(64)
+    let failFor = 'Banana'
+    const embedder: Embedder = {
+      modelId: inner.modelId,
+      dimensions: inner.dimensions,
+      embed: async (texts) => {
+        if (texts.some((t) => t.includes(failFor))) throw new Error('worker crashed')
+        return inner.embed(texts)
+      },
+    }
+    const index = new SemanticIndex(embedder)
+    index.reconcile(notes)
+    const errors: Array<[string, boolean]> = []
+    for (let i = 0; i < 5 && index.hasPending; i++) {
+      await index.indexPending({ onNoteError: (uuid, _e, retry) => errors.push([uuid, retry]) })
+    }
+    expect(errors).toEqual([
+      ['bread', true],
+      ['bread', false],
+    ])
+    expect(index.status()).toMatchObject({ notes: 4, embedded: 3, pending: 0, failed: 1 })
+    // Still found by keyword; the same text is not queued again
+    expect((await index.search('bananas', { mode: 'keyword' }))[0].uuid).toBe('bread')
+    index.upsert(notes[1])
+    expect(index.hasPending).toBe(false)
+    // New text gets fresh attempts
+    failFor = 'nothing'
+    index.upsert({ ...notes[1], text: 'Plum cake.' })
+    await index.indexPending()
+    expect(index.status()).toMatchObject({ embedded: 4, failed: 0 })
+  })
+
+  it('throws when several notes in a row fail for good (the embedder is broken)', async () => {
+    const embedder: Embedder = {
+      modelId: 'broken',
+      dimensions: 8,
+      embed: async () => {
+        throw new Error('model missing')
+      },
+    }
+    const index = new SemanticIndex(embedder)
+    index.reconcile(notes)
+    let thrown: unknown
+    for (let i = 0; i < 10 && index.hasPending && !thrown; i++) {
+      await index.indexPending().catch((e) => (thrown = e))
+    }
+    expect(String(thrown)).toContain('model missing')
   })
 })
