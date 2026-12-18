@@ -85,6 +85,8 @@ export interface IndexStatus {
   pending: number
   /** Notes whose vectors are stale but whose text has not been supplied since the last load */
   awaitingText: number
+  /** Notes whose embedding failed repeatedly: they are found by keyword only until their text changes */
+  failed: number
   chunks: number
 }
 
@@ -117,7 +119,14 @@ export interface IndexStepOptions {
   signal?: { aborted: boolean }
   /** Called after each note */
   onProgress?: (done: number, remaining: number) => void
+  /** Called when embedding a note fails. Default: nothing (the note is retried, then skipped). */
+  onNoteError?: (uuid: string, error: unknown, willRetry: boolean) => void
 }
+
+/** Attempts at embedding one version of a note before it is skipped */
+const MaxAttempts = 2
+/** Consecutive notes that fail for good before indexPending gives up and throws: the embedder itself is broken */
+const MaxConsecutiveFailures = 3
 
 export class SemanticIndex {
   private readonly keyword: Bm25Index
@@ -126,6 +135,9 @@ export class SemanticIndex {
   /** Text waiting to be embedded, newest call last */
   private readonly pending = new Map<string, { hash: string; title: string; body: string }>()
   private readonly vectorConfig: string
+  /** Failed attempts per note, for the hash that failed. Not stored: a restart tries again. */
+  private readonly failures = new Map<string, { hash: string; attempts: number }>()
+  private consecutiveFailures = 0
 
   constructor(
     private readonly embedder: Embedder,
@@ -153,6 +165,15 @@ export class SemanticIndex {
       changed = true
     }
     const r = this.records.get(note.uuid) as NoteRecord
+    const failure = this.failures.get(note.uuid)
+    if (failure && failure.hash !== hash) {
+      // New text: give it fresh attempts
+      this.failures.delete(note.uuid)
+    } else if (failure && failure.attempts >= MaxAttempts && r.vectorHash !== hash) {
+      // The same text failed for good: keyword search only
+      this.pending.delete(note.uuid)
+      return changed
+    }
     if (r.vectorHash !== hash) {
       // Same text already queued (perhaps being embedded right now): keep that job, or its work would be thrown away
       if (this.pending.get(note.uuid)?.hash !== hash) {
@@ -167,6 +188,7 @@ export class SemanticIndex {
   remove(uuid: string): void {
     this.records.delete(uuid)
     this.pending.delete(uuid)
+    this.failures.delete(uuid)
     this.keyword.remove(uuid)
     this.vectors.remove(uuid)
   }
@@ -192,6 +214,7 @@ export class SemanticIndex {
   clear(): void {
     this.records.clear()
     this.pending.clear()
+    this.failures.clear()
     this.keyword.clear()
     this.vectors.clear()
   }
@@ -199,15 +222,25 @@ export class SemanticIndex {
   status(): IndexStatus {
     let embedded = 0
     let stale = 0
+    let failed = 0
     for (const [uuid, r] of this.records) {
-      if (r.vectorHash === r.hash && this.vectors.has(uuid)) embedded++
-      else if (!this.pending.has(uuid)) stale++
+      if (r.vectorHash === r.hash && this.vectors.has(uuid)) {
+        embedded++
+      } else if (!this.pending.has(uuid)) {
+        const f = this.failures.get(uuid)
+        if (f && f.hash === r.hash && f.attempts >= MaxAttempts) {
+          failed++
+        } else {
+          stale++
+        }
+      }
     }
     return {
       notes: this.records.size,
       embedded,
       pending: this.pending.size,
       awaitingText: stale,
+      failed,
       chunks: this.vectors.chunkCount,
     }
   }
@@ -237,11 +270,35 @@ export class SemanticIndex {
       const chunks = chunkNote(job.title, job.body, this.options.chunk)
       // A deadline is only checked between notes, so a long note is never thrown away half done
       const vectors: Float32Array[] = []
-      for (const c of chunks) {
-        if (step.signal?.aborted) break
-        vectors.push(...(await this.embedder.embed([c.text], 'passage')))
+      try {
+        for (const c of chunks) {
+          if (step.signal?.aborted) break
+          vectors.push(...(await this.embedder.embed([c.text], 'passage')))
+        }
+      } catch (error) {
+        const prior = this.failures.get(uuid)
+        const attempts = (prior && prior.hash === job.hash ? prior.attempts : 0) + 1
+        this.failures.set(uuid, { hash: job.hash, attempts })
+        const willRetry = attempts < MaxAttempts
+        step.onNoteError?.(uuid, error, willRetry)
+        if (willRetry) {
+          // Leave it queued; the caller's next step tries again (a worker that failed is restarted)
+          break
+        }
+        if (this.pending.get(uuid) === job) {
+          this.pending.delete(uuid)
+        }
+        this.consecutiveFailures++
+        if (this.consecutiveFailures >= MaxConsecutiveFailures) {
+          this.consecutiveFailures = 0
+          throw error
+        }
+        step.onProgress?.(indexed, this.pending.size)
+        continue
       }
       if (vectors.length < chunks.length) break
+      this.consecutiveFailures = 0
+      this.failures.delete(uuid)
       const current = this.pending.get(uuid)
       const rec = this.records.get(uuid)
       if (current === job && rec && rec.hash === job.hash) {

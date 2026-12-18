@@ -37,6 +37,14 @@ const EnhancedSearchOptionsContent = ({ searchOptions, className }: Props) => {
             onChange={(event) => semanticSearch.setEnabled(event.target.checked)}
           />
         )}
+        {semanticSearch?.available && semanticSearch.enabled && (
+          <Checkbox
+            name="search-semantic-list-order"
+            label="Show matches in list order (for example by date), not best first"
+            checked={semanticSearch.keepListOrder}
+            onChange={(event) => semanticSearch.setKeepListOrder(event.target.checked)}
+          />
+        )}
         {semanticSearch && <SemanticSearchStatus semanticSearch={semanticSearch} />}
 
         <SearchOptionsSection label="Include">

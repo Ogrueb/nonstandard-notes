@@ -26,6 +26,7 @@ import { LazyWorkerEmbedder } from './LazyWorkerEmbedder'
 import { loadSemanticAssets, SemanticAssets } from './SemanticAssets'
 
 const EnabledStorageKey = 'nsn_semantic_search_enabled'
+const OrderByListStorageKey = 'nsn_semantic_search_list_order'
 const IndexKeyStorageKey = 'nsn_semantic_search_index_key'
 const DatabasePrefix = 'nsn-semantic-search-'
 
@@ -87,6 +88,10 @@ export class SemanticSearchController extends AbstractViewController implements 
   phase: SemanticSearchPhase = 'off'
   notes = 0
   embedded = 0
+  /** Notes whose embedding failed: found by their words only */
+  failed = 0
+  /** Show the found notes in the list's own order (for example by date) instead of best match first */
+  keepListOrder = false
   error: string | undefined = undefined
 
   private assets?: Promise<SemanticAssets | undefined>
@@ -117,6 +122,9 @@ export class SemanticSearchController extends AbstractViewController implements 
       phase: observable,
       notes: observable,
       embedded: observable,
+      failed: observable,
+      keepListOrder: observable,
+      setKeepListOrder: action,
       error: observable,
       active: computed,
       setEnabled: action,
@@ -154,6 +162,11 @@ export class SemanticSearchController extends AbstractViewController implements 
     } else {
       void this.shutdown()
     }
+  }
+
+  setKeepListOrder = (value: boolean): void => {
+    this.keepListOrder = value
+    this.deps.storage.setValue(OrderByListStorageKey, value, StorageValueModes.Default)
   }
 
   toggle = (): void => {
@@ -244,9 +257,12 @@ export class SemanticSearchController extends AbstractViewController implements 
   private async onLaunched(): Promise<void> {
     const assets = await this.loadAssets()
     const enabled = this.deps.storage.getValue<boolean>(EnabledStorageKey, StorageValueModes.Default, false) === true
+    const keepListOrder =
+      this.deps.storage.getValue<boolean>(OrderByListStorageKey, StorageValueModes.Default, false) === true
     runInAction(() => {
       this.available = !!assets
       this.enabled = enabled
+      this.keepListOrder = keepListOrder
     })
     if (assets && enabled) {
       await this.start()
@@ -281,6 +297,15 @@ export class SemanticSearchController extends AbstractViewController implements 
     this.store = this.store || this.createStore()
     this.service = new SemanticSearchService(this.index, this.store, await this.key(), {
       onProgress: () => this.updateStatus(),
+      onNoteError: (uuid, error, willRetry) => {
+        const note = this.deps.items.findItem<SNNote>(uuid)
+        console.error(
+          `Semantic search: could not embed note ${uuid} (${note ? note.text.length : '?'} characters), ` +
+            `${willRetry ? 'retrying with a fresh worker' : 'skipped: it is found by its words only'}: ${String(
+              (error as Error)?.message || error,
+            )}`,
+        )
+      },
     })
     await this.service.open()
 
@@ -435,12 +460,21 @@ export class SemanticSearchController extends AbstractViewController implements 
       }
       this.notes = status.notes
       this.embedded = status.embedded
+      this.failed = status.failed
+      const previous = this.phase
       if (!this.enabled) {
         this.phase = 'off'
       } else if (status.pending > 0) {
         this.phase = this.backgrounded ? 'paused' : 'indexing'
       } else {
         this.phase = 'ready'
+      }
+      if (this.phase !== previous && (this.phase === 'indexing' || this.phase === 'ready')) {
+        // eslint-disable-next-line no-console
+        console.log(
+          `Semantic search: ${this.phase}, ${status.embedded} of ${status.notes} notes embedded, ` +
+            `${status.pending} queued, ${status.failed} failed, ${status.chunks} chunks`,
+        )
       }
     })
   }

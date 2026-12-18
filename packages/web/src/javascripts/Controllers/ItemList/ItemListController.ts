@@ -234,6 +234,7 @@ export class ItemListController
           this.searchOptionsController.noteTitleOnly,
           this.searchOptionsController.tagFilterList.map((tag) => tag.uuid).join(','),
           this.searchOptionsController.semanticSearch?.active,
+          this.searchOptionsController.semanticSearch?.keepListOrder,
         ],
         () => {
           this.reloadNotesDisplayOptions()
@@ -526,11 +527,13 @@ export class ItemListController
       elementsReferencingElement: (element: { uuid: string }, contentType?: string) =>
         this.itemManager.itemsReferencingItem(element, contentType),
     }
-    const textMatches = candidates.filter(
-      (item) =>
-        !seen.has(item.uuid) &&
-        itemMatchesQuery(item as unknown as SearchableDecryptedItem, searchQuery, collection as never),
-    )
+    const matchesText = (item: SNNote | FileItem) =>
+      itemMatchesQuery(item as unknown as SearchableDecryptedItem, searchQuery, collection as never)
+    if (this.searchOptionsController.semanticSearch?.keepListOrder) {
+      /** The same notes, in the list's own sort order (candidates come sorted) */
+      return candidates.filter((item) => seen.has(item.uuid) || matchesText(item))
+    }
+    const textMatches = candidates.filter((item) => !seen.has(item.uuid) && matchesText(item))
     return [...ranked, ...textMatches]
   }
 

@@ -203,4 +203,54 @@ describe('SemanticIndex', () => {
     expect(index.hasPending).toBe(false)
     expect(embedder.calls).toBe(1)
   })
+
+  it('retries a note whose embedding fails, then skips it and goes on', async () => {
+    const inner = new HashingEmbedder(64)
+    let failFor = 'Banana'
+    const embedder: Embedder = {
+      modelId: inner.modelId,
+      dimensions: inner.dimensions,
+      embed: async (texts) => {
+        if (texts.some((t) => t.includes(failFor))) throw new Error('worker crashed')
+        return inner.embed(texts)
+      },
+    }
+    const index = new SemanticIndex(embedder)
+    index.reconcile(notes)
+    const errors: Array<[string, boolean]> = []
+    for (let i = 0; i < 5 && index.hasPending; i++) {
+      await index.indexPending({ onNoteError: (uuid, _e, retry) => errors.push([uuid, retry]) })
+    }
+    expect(errors).toEqual([
+      ['bread', true],
+      ['bread', false],
+    ])
+    expect(index.status()).toMatchObject({ notes: 4, embedded: 3, pending: 0, failed: 1 })
+    // Still found by keyword; the same text is not queued again
+    expect((await index.search('bananas', { mode: 'keyword' }))[0].uuid).toBe('bread')
+    index.upsert(notes[1])
+    expect(index.hasPending).toBe(false)
+    // New text gets fresh attempts
+    failFor = 'nothing'
+    index.upsert({ ...notes[1], text: 'Plum cake.' })
+    await index.indexPending()
+    expect(index.status()).toMatchObject({ embedded: 4, failed: 0 })
+  })
+
+  it('throws when several notes in a row fail for good (the embedder is broken)', async () => {
+    const embedder: Embedder = {
+      modelId: 'broken',
+      dimensions: 8,
+      embed: async () => {
+        throw new Error('model missing')
+      },
+    }
+    const index = new SemanticIndex(embedder)
+    index.reconcile(notes)
+    let thrown: unknown
+    for (let i = 0; i < 10 && index.hasPending && !thrown; i++) {
+      await index.indexPending().catch((e) => (thrown = e))
+    }
+    expect(String(thrown)).toContain('model missing')
+  })
 })

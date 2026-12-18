@@ -20,6 +20,8 @@ export interface IndexingOptions {
   /** Save at most this often while indexing. Default 15 s. Always saves when the queue empties or on stop. */
   saveEveryMs?: number
   onProgress?: (status: ReturnType<SemanticIndex['status']>) => void
+  /** A note could not be embedded (see IndexStepOptions.onNoteError) */
+  onNoteError?: (uuid: string, error: unknown, willRetry: boolean) => void
 }
 
 export class SemanticSearchService {
@@ -95,7 +97,11 @@ export class SemanticSearchService {
     const saveEveryMs = this.options.saveEveryMs ?? 15000
     const signal = this.stopRequested
     while (this.index.hasPending && !signal.aborted) {
-      const { indexed } = await this.index.indexPending({ deadline: Date.now() + sliceMs, signal })
+      const { indexed } = await this.index.indexPending({
+        deadline: Date.now() + sliceMs,
+        signal,
+        onNoteError: this.options.onNoteError,
+      })
       if (indexed > 0) this.dirty = true
       this.options.onProgress?.(this.index.status())
       if (this.dirty && Date.now() - this.lastSave >= saveEveryMs) await this.save()

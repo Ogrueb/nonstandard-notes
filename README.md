@@ -65,7 +65,8 @@ The commits form two useful cut points:
   - Protected notes are never indexed: they are found only by the plain text search, as before. Quoted queries and "Search titles only" use the plain text search too.
   - The index stays on the device: it is neither synced nor in backups. Each device builds its own.
   - The model is English only, and adds about 37 MB to the app.
-  - It always returns its best matches, even for a query that nothing really answers.
+  - It always returns its best matches, even for a query that nothing really answers. "Show matches in list order" keeps the same matches in the list's own sort order (for example newest first) instead of best first.
+  - A note the model fails on (twice) is skipped and found by its words only; the search filters say how many. It is tried again after an edit or a restart.
 - **Android only.** The shared web code is changed too, but desktop and web builds are not covered. Semantic search was checked once in the desktop app (Electron, built from this branch), not in day-to-day use.
 
 ## Requirements

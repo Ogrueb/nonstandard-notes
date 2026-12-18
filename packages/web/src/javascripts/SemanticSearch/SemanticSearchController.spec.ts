@@ -30,6 +30,9 @@ class FakeItems {
   getItems() {
     return [...this.notes.values()]
   }
+  findItem(uuid: string) {
+    return this.notes.get(uuid)
+  }
   save(note: FakeNote) {
     const existed = this.notes.has(note.uuid)
     this.notes.set(note.uuid, note)
