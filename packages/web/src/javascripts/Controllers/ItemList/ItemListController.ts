@@ -72,6 +72,29 @@ const ElementIdScrollContainer = 'notes-scrollable'
 
 const jtString = (value: unknown): string => (Array.isArray(value) ? value.join('') : String(value))
 
+/**
+ * Nonstandard Notes: whether an item contains every word of a query as a whole word (any case), in its title or,
+ * unless it is protected and protected contents are excluded, its text
+ */
+function wholeWordMatcher(query: string, includeProtectedText: boolean): (item: SNNote | FileItem) => boolean {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((word) => word.length > 0)
+  const patterns = words.map(
+    (word) => new RegExp(`(?<![\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u'),
+  )
+  return (item) => {
+    if (patterns.length === 0) {
+      return false
+    }
+    const text = isNote(item) && (!item.protected || includeProtectedText) ? item.text : ''
+    const haystack = `${item.title || ''}\n${text}`.toLowerCase()
+    return patterns.every((pattern) => pattern.test(haystack))
+  }
+}
+
 export class ItemListController
   extends AbstractViewController
   implements InternalEventHandlerInterface, Persistable<SelectionControllerPersistableValue>
@@ -492,10 +515,9 @@ export class ItemListController
 
   /**
    * Nonstandard Notes: with semantic search on, a query ranks notes instead of filtering them by text. The
-   * display options then hold no query (only the view, tag filters and archived/trashed choices), and the notes
-   * found by the index come first, best first, followed by the other items that match the text the usual way
-   * (files, protected notes, which are never indexed, and partial words). Quoted queries and "Search titles only"
-   * keep the plain text search.
+   * display options then hold no query (only the view, tag filters and archived/trashed choices). Items that match
+   * the text the usual way (every word present) come first, then the other notes the index found, best first.
+   * Quoted queries and "Search titles only" keep the plain text search.
    */
   get isSemanticQuery(): boolean {
     const query = this.noteFilterText.trim()
@@ -533,8 +555,17 @@ export class ItemListController
       /** The same notes, in the list's own sort order (candidates come sorted) */
       return candidates.filter((item) => seen.has(item.uuid) || matchesText(item))
     }
-    const textMatches = candidates.filter((item) => !seen.has(item.uuid) && matchesText(item))
-    return [...ranked, ...textMatches]
+    /**
+     * Exact matches first: items that contain every search word as a whole word, best ranked first, then those the
+     * index did not rank (files, protected notes) in list order. Then the rest of the ranked notes. Last, items that
+     * only match the stock search's substring rule (partial words), in list order.
+     */
+    const hasAllWords = wholeWordMatcher(query, this.searchOptionsController.includeProtectedContents)
+    const exactRanked = ranked.filter(hasAllWords)
+    const exactUnranked = candidates.filter((item) => !seen.has(item.uuid) && hasAllWords(item))
+    const exact = new Set([...exactRanked, ...exactUnranked].map((item) => item.uuid))
+    const partial = candidates.filter((item) => !seen.has(item.uuid) && !exact.has(item.uuid) && matchesText(item))
+    return [...exactRanked, ...exactUnranked, ...ranked.filter((item) => !exact.has(item.uuid)), ...partial]
   }
 
   private shouldLeaveSelectionUnchanged = (activeController: NoteViewController | FileViewController | undefined) => {
