@@ -109,4 +109,24 @@ describe('embedding worker', () => {
     page.postMessage({ type: 'embed', id: 7, texts: ['x'], kind: 'query' })
     expect(await got).toEqual({ type: 'error', id: 7, message: 'embedding worker not initialised' })
   })
+
+  it('fails an embed call that the worker never answers', async () => {
+    const listeners: Array<(e: MessageEvent) => void> = []
+    const silentWorker = {
+      postMessage: (msg: { type: string; id: number }) => {
+        // Answers init, then goes quiet, like a worker that crashed
+        if (msg.type === 'init')
+          setTimeout(() => listeners.forEach((l) => l({ data: { type: 'ready', id: msg.id } } as MessageEvent)), 0)
+      },
+      addEventListener: (_t: string, l: (e: MessageEvent) => void) => listeners.push(l),
+    }
+    const embedder = new WorkerEmbedder(silentWorker as never, {
+      profile: MODEL_PROFILES.miniLmL6V2,
+      localModelPath: 'models/',
+      wasmUrl: 'ort.wasm',
+      readFile: async () => new ArrayBuffer(4),
+      embedTimeoutMs: 30,
+    })
+    await expect(embedder.embed(['x'], 'passage')).rejects.toThrow('longer than')
+  })
 })

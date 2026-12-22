@@ -8,6 +8,7 @@ import {
 } from '@standardnotes/snjs'
 import { makeObservable, observable, action, runInAction, computed } from 'mobx'
 import { AbstractViewController } from './Abstract/AbstractViewController'
+import type { SemanticSearchController } from '@/SemanticSearch/SemanticSearchController'
 
 export class SearchOptionsController extends AbstractViewController implements InternalEventHandlerInterface {
   includeProtectedContents = false
@@ -19,6 +20,8 @@ export class SearchOptionsController extends AbstractViewController implements I
   constructor(
     private protections: ProtectionsClientInterface,
     eventBus: InternalEventBusInterface,
+    /** Nonstandard Notes: offline semantic search (a ranking mode, not a filter, so clearing filters keeps it) */
+    readonly semanticSearch?: SemanticSearchController,
   ) {
     super(eventBus)
 

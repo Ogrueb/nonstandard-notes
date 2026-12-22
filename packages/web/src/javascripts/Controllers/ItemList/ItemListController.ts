@@ -35,6 +35,8 @@ import {
   isNote,
   ChallengeReason,
   KeyboardModifier,
+  itemMatchesQuery,
+  SearchableDecryptedItem,
 } from '@standardnotes/snjs'
 import { action, computed, makeObservable, observable, ObservableSet, reaction, runInAction } from 'mobx'
 import { WebDisplayOptions } from './WebDisplayOptions'
@@ -69,6 +71,29 @@ const DefaultListNumNotes = 20
 const ElementIdScrollContainer = 'notes-scrollable'
 
 const jtString = (value: unknown): string => (Array.isArray(value) ? value.join('') : String(value))
+
+/**
+ * Nonstandard Notes: whether an item contains every word of a query as a whole word (any case), in its title or,
+ * unless it is protected and protected contents are excluded, its text
+ */
+function wholeWordMatcher(query: string, includeProtectedText: boolean): (item: SNNote | FileItem) => boolean {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((word) => word.length > 0)
+  const patterns = words.map(
+    (word) => new RegExp(`(?<![\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u'),
+  )
+  return (item) => {
+    if (patterns.length === 0) {
+      return false
+    }
+    const text = isNote(item) && (!item.protected || includeProtectedText) ? item.text : ''
+    const haystack = `${item.title || ''}\n${text}`.toLowerCase()
+    return patterns.every((pattern) => pattern.test(haystack))
+  }
+}
 
 export class ItemListController
   extends AbstractViewController
@@ -231,10 +256,24 @@ export class ItemListController
           this.searchOptionsController.includeTrashed,
           this.searchOptionsController.noteTitleOnly,
           this.searchOptionsController.tagFilterList.map((tag) => tag.uuid).join(','),
+          this.searchOptionsController.semanticSearch?.active,
+          this.searchOptionsController.semanticSearch?.keepListOrder,
         ],
         () => {
           this.reloadNotesDisplayOptions()
           void this.reloadItems(ItemsReloadSource.DisplayOptionsChange)
+        },
+      ),
+    )
+
+    this.disposers.push(
+      reaction(
+        () => this.searchOptionsController.semanticSearch?.phase,
+        (phase) => {
+          /** The index finished opening or indexing: rank the open search again */
+          if ((phase === 'ready' || phase === 'indexing') && this.isSemanticQuery) {
+            void this.reloadItems(ItemsReloadSource.DisplayOptionsChange)
+          }
         },
       ),
     )
@@ -452,9 +491,14 @@ export class ItemListController
       return
     }
 
-    const notes = this.itemManager.getDisplayableNotes()
+    let notes = this.itemManager.getDisplayableNotes()
 
-    const items = this.itemManager.getDisplayableNotesAndFiles()
+    let items = this.itemManager.getDisplayableNotesAndFiles()
+
+    if (this.isSemanticQuery) {
+      items = await this.rankBySemanticSearch(items)
+      notes = items.filter((item): item is SNNote => isNote(item))
+    }
 
     const renderedItems = items.slice(0, this.notesToDisplay)
 
@@ -467,6 +511,61 @@ export class ItemListController
     await this.recomputeSelectionAfterItemsReload(source)
 
     this.reloadPanelTitle()
+  }
+
+  /**
+   * Nonstandard Notes: with semantic search on, a query ranks notes instead of filtering them by text. The
+   * display options then hold no query (only the view, tag filters and archived/trashed choices). Items that match
+   * the text the usual way (every word present) come first, then the other notes the index found, best first.
+   * Quoted queries and "Search titles only" keep the plain text search.
+   */
+  get isSemanticQuery(): boolean {
+    const query = this.noteFilterText.trim()
+    return (
+      !!this.searchOptionsController.semanticSearch?.active &&
+      query.length > 0 &&
+      !query.includes('"') &&
+      !this.searchOptionsController.noteTitleOnly
+    )
+  }
+
+  private async rankBySemanticSearch(candidates: (SNNote | FileItem)[]): Promise<(SNNote | FileItem)[]> {
+    const query = this.noteFilterText.trim()
+    const byUuid = new Map(candidates.map((item) => [item.uuid, item]))
+    let ranked: (SNNote | FileItem)[] = []
+    try {
+      const results = await (this.searchOptionsController.semanticSearch?.search(query, (uuid) => byUuid.has(uuid)) ??
+        Promise.resolve([]))
+      ranked = results.map((result) => byUuid.get(result.uuid)).filter((item): item is SNNote | FileItem => !!item)
+    } catch (error) {
+      console.error('Semantic search failed', error)
+    }
+    const seen = new Set(ranked.map((item) => item.uuid))
+    const searchQuery = {
+      query: query.toLowerCase(),
+      includeProtectedNoteText: this.searchOptionsController.includeProtectedContents,
+    }
+    const collection = {
+      elementsReferencingElement: (element: { uuid: string }, contentType?: string) =>
+        this.itemManager.itemsReferencingItem(element, contentType),
+    }
+    const matchesText = (item: SNNote | FileItem) =>
+      itemMatchesQuery(item as unknown as SearchableDecryptedItem, searchQuery, collection as never)
+    if (this.searchOptionsController.semanticSearch?.keepListOrder) {
+      /** The same notes, in the list's own sort order (candidates come sorted) */
+      return candidates.filter((item) => seen.has(item.uuid) || matchesText(item))
+    }
+    /**
+     * Exact matches first: items that contain every search word as a whole word, best ranked first, then those the
+     * index did not rank (files, protected notes) in list order. Then the rest of the ranked notes. Last, items that
+     * only match the stock search's substring rule (partial words), in list order.
+     */
+    const hasAllWords = wholeWordMatcher(query, this.searchOptionsController.includeProtectedContents)
+    const exactRanked = ranked.filter(hasAllWords)
+    const exactUnranked = candidates.filter((item) => !seen.has(item.uuid) && hasAllWords(item))
+    const exact = new Set([...exactRanked, ...exactUnranked].map((item) => item.uuid))
+    const partial = candidates.filter((item) => !seen.has(item.uuid) && !exact.has(item.uuid) && matchesText(item))
+    return [...exactRanked, ...exactUnranked, ...ranked.filter((item) => !exact.has(item.uuid)), ...partial]
   }
 
   private shouldLeaveSelectionUnchanged = (activeController: NoteViewController | FileViewController | undefined) => {
@@ -652,6 +751,9 @@ export class ItemListController
       tags.push(tag)
     }
 
+    /** Semantic search ranks the whole view itself (see isSemanticQuery), so the text filter is left out */
+    const filterQuery = this.isSemanticQuery ? '' : searchText
+
     const criteria: NotesAndFilesDisplayControllerOptions = {
       sortBy: this.displayOptions.sortBy,
       sortDirection: this.displayOptions.sortDirection,
@@ -662,7 +764,7 @@ export class ItemListController
       includePinned: this.displayOptions.includePinned,
       includeProtected: this.displayOptions.includeProtected,
       searchQuery: {
-        query: searchText,
+        query: filterQuery,
         includeProtectedNoteText: this.searchOptionsController.includeProtectedContents,
         noteTitleOnly: this.searchOptionsController.noteTitleOnly,
         tagFilters:

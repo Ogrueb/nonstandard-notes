@@ -20,6 +20,11 @@ export interface WorkerEmbedderOptions {
   proxyFileReads?: boolean
   /** How long init may take before it fails. Default 120 s. */
   initTimeoutMs?: number
+  /**
+   * How long one embed call may take before it fails. Default 60 s (a chunk takes well under a second). A worker
+   * that crashed (out of memory, for example) never answers, so without this the caller would wait forever.
+   */
+  embedTimeoutMs?: number
 }
 
 export class WorkerEmbedder implements Embedder {
@@ -42,6 +47,25 @@ export class WorkerEmbedder implements Embedder {
     this.dimensions = options.profile.dimensions
     this.readFile = options.readFile || xhrReadFile
     worker.addEventListener('message', this.listener)
+    // A crashed worker reports an error event, not a message: fail everything waiting on it
+    const withErrors = worker as unknown as {
+      addEventListener?: (type: 'error' | 'messageerror', listener: (event: Event) => void) => void
+    }
+    if ('onerror' in worker) {
+      withErrors.addEventListener?.('error', this.errorListener)
+      withErrors.addEventListener?.('messageerror', this.errorListener)
+    }
+  }
+
+  private readonly errorListener = (event: Event) => {
+    const message = (event as ErrorEvent).message || event.type
+    this.failAll(new Error('embedding worker failed: ' + message))
+  }
+
+  private failAll(error: Error): void {
+    const calls = [...this.calls.values()]
+    this.calls.clear()
+    for (const call of calls) call.reject(error)
   }
 
   /** Starts the model load. Called by the first embed() if not called before. */
@@ -92,8 +116,23 @@ export class WorkerEmbedder implements Embedder {
   async embed(texts: string[], kind: 'query' | 'passage'): Promise<Float32Array[]> {
     await this.init()
     const id = ++this.nextId
+    const timeoutMs = this.options.embedTimeoutMs ?? 60000
     return new Promise<Float32Array[]>((resolve, reject) => {
-      this.calls.set(id, { resolve: resolve as (v: Float32Array[] | void) => void, reject })
+      const timeout = setTimeout(() => {
+        if (this.calls.delete(id)) {
+          reject(new Error(`embedding took longer than ${Math.round(timeoutMs / 1000)} s`))
+        }
+      }, timeoutMs)
+      this.calls.set(id, {
+        resolve: (v) => {
+          clearTimeout(timeout)
+          resolve(v as Float32Array[])
+        },
+        reject: (e) => {
+          clearTimeout(timeout)
+          reject(e)
+        },
+      })
       this.send({ type: 'embed', id, texts, kind })
     })
   }
@@ -101,8 +140,12 @@ export class WorkerEmbedder implements Embedder {
   /** Stops listening. The caller terminates the worker. Pending calls fail. */
   dispose(): void {
     this.worker.removeEventListener?.('message', this.listener)
-    for (const call of this.calls.values()) call.reject(new Error('embedder disposed'))
-    this.calls.clear()
+    const withErrors = this.worker as unknown as {
+      removeEventListener?: (type: 'error' | 'messageerror', listener: (event: Event) => void) => void
+    }
+    withErrors.removeEventListener?.('error', this.errorListener)
+    withErrors.removeEventListener?.('messageerror', this.errorListener)
+    this.failAll(new Error('embedder disposed'))
   }
 
   private send(msg: PageToWorker, transfer: Transferable[] = []): void {

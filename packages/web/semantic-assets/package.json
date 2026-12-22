@@ -1,0 +1,9 @@
+{
+  "name": "nsn-semantic-assets",
+  "private": true,
+  "description": "Builds the semantic search worker and gathers its model and ONNX Runtime files (see README.md). Not a workspace: installed by build.sh with npm.",
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "esbuild": "0.28.2"
+  }
+}

@@ -5,10 +5,12 @@ import { useCallback } from 'react'
 
 type Props = {
   searchOptions: SearchOptionsController
+  /** The enhanced options show semantic search as a checkbox instead */
+  showSemantic?: boolean
 }
 
-const SearchBubbles = ({ searchOptions }: Props) => {
-  const { includeProtectedContents, includeArchived, includeTrashed } = searchOptions
+const SearchBubbles = ({ searchOptions, showSemantic = true }: Props) => {
+  const { includeProtectedContents, includeArchived, includeTrashed, semanticSearch } = searchOptions
 
   const toggleIncludeProtectedContents = useCallback(async () => {
     await searchOptions.toggleIncludeProtectedContents()
@@ -16,6 +18,9 @@ const SearchBubbles = ({ searchOptions }: Props) => {
 
   return (
     <>
+      {showSemantic && semanticSearch?.available && (
+        <Bubble label="Semantic" selected={semanticSearch.enabled} onSelect={semanticSearch.toggle} />
+      )}
       <Bubble
         label="Protected Contents"
         selected={includeProtectedContents}
