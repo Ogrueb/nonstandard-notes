@@ -20,6 +20,28 @@ It has no runtime dependencies and does not load a model by itself. The app (or 
 | Worker | `Worker/` | Runs the model in a web worker. The page reads the model and ONNX Runtime files and hands the bytes to the worker. |
 | Storage | `Storage/` | Snapshot format, encryption, IndexedDB and in-memory stores. |
 
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph page[Page]
+    notes[Notes] --> extract[Extract text] --> bm25[BM25 index]
+    extract --> chunk[Chunk, 800 characters] --> queue[Queue, resumable]
+    vectors[Chunk vectors] --> cosine[Cosine search]
+    query[Query] --> kw[Keyword search] --> rrf[Reciprocal rank fusion] --> results[Ranked notes]
+    bm25 --> kw
+    cosine --> rrf
+  end
+  subgraph worker[Web worker]
+    model[all-MiniLM-L6-v2 on ONNX Runtime wasm]
+  end
+  queue --> model --> vectors
+  query --> model
+  model -- query vector --> cosine
+  bm25 --> store[(IndexedDB, AES-256-GCM)]
+  vectors --> store
+```
+
 ## Android constraints it is built around
 
 Measured on a phone in the Android WebView (`file:///android_asset/`):
@@ -72,16 +94,20 @@ On the mock notes corpus (1,080 notes, 371 answerable questions), 800-character 
 
 | Method | recall@5 | hit@10 | MRR@10 |
 |---|---:|---:|---:|
-| Keyword (BM25) | 0.680 | 0.841 | 0.642 |
-| Vector, all-MiniLM-L6-v2 | 0.696 | 0.857 | 0.674 |
-| Hybrid, all-MiniLM-L6-v2 | 0.750 | 0.903 | 0.688 |
-| Vector, bge-small-en-v1.5 | 0.735 | 0.906 | 0.716 |
-| Hybrid, bge-small-en-v1.5 | 0.754 | 0.898 | 0.724 |
-| Hybrid + rerank top 20 (ms-marco-MiniLM-L-6-v2, int8), bge-small | 0.797 | 0.914 | 0.787 |
+| Keyword (BM25) | 0.682 | 0.844 | 0.643 |
+| Vector, all-MiniLM-L6-v2 | 0.699 | 0.860 | 0.676 |
+| Hybrid, all-MiniLM-L6-v2 | 0.753 | 0.906 | 0.690 |
+| Vector, bge-small-en-v1.5 | 0.736 | 0.906 | 0.716 |
+| Hybrid, bge-small-en-v1.5 | 0.757 | 0.900 | 0.727 |
+| Hybrid + rerank top 20 (ms-marco-MiniLM-L-6-v2, int8), bge-small | 0.804 | 0.914 | 0.791 |
 
 Reranking mostly lifts MRR, and would cost about 5 s per query on the test phone. Chunk size (400 to 1,600
 characters) made no difference, because almost every note with an answer is shorter than 400 characters. Details,
 per-group scores and how to run it: [eval/README.md](eval/README.md).
+
+## Demo
+
+[demo/](demo/README.md) is a static web page that searches the mock corpus with this library, model included.
 
 ## Tests
 

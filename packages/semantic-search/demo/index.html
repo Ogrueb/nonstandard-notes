@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Offline semantic search</title>
+<meta name="claude:search" content="A working demo of offline semantic search over 1,080 fictional personal notes. Type a question and the page ranks the notes by meaning and by words, with a small language model that runs in the browser tab. Compare it with word-only and plain text search, try scored test questions, add a note, or rebuild the index.">
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Search notes by what they mean</h1>
+    <p>1,080 notes kept by Ines, a fictional data engineer who runs, keeps bees and is renovating a house. The search and its language model run in this tab; what you type is not sent anywhere.</p>
+    <form id="search" role="search">
+      <label for="query">Search Ines's notes</label>
+      <input id="query" type="search" autocomplete="off" spellcheck="false" enterkeyhint="search">
+    </form>
+    <div id="examples" aria-label="Example searches"></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="bar">
+    <fieldset id="modes">
+      <legend>Rank by</legend>
+      <label><input type="radio" name="mode" value="hybrid" checked><span>Meaning and words</span></label>
+      <label><input type="radio" name="mode" value="vector"><span>Meaning only</span></label>
+      <label><input type="radio" name="mode" value="keyword"><span>Words only</span></label>
+      <label><input type="radio" name="mode" value="stock"><span>Original app search</span></label>
+    </fieldset>
+    <p id="status" role="status">Loading the notes…</p>
+  </div>
+  <div id="load" hidden><progress id="loadbar" max="1" value="0"></progress></div>
+
+  <aside id="key" hidden></aside>
+
+  <div class="panes">
+    <section aria-label="Results"><ol id="results"></ol></section>
+    <article id="note" aria-live="polite"></article>
+  </div>
+
+  <section class="own">
+    <form id="add">
+      <h2>Add a note, then search for it</h2>
+      <p>Describe it in other words than the ones you wrote. The note stays in this tab and is gone when you reload.</p>
+      <label for="new-title">Title</label>
+      <input id="new-title" autocomplete="off">
+      <label for="new-text">Note</label>
+      <textarea id="new-text" rows="4"></textarea>
+      <button id="add-button" disabled>Add and index</button>
+      <p id="add-status" role="status"></p>
+    </form>
+    <div>
+      <h2>Build the index yourself</h2>
+      <p>The page came with an index made earlier. Rebuilding embeds every note again on your device, one at a time, the way the app does it on a phone.</p>
+      <button id="rebuild" type="button" disabled>Rebuild the index</button>
+      <progress id="rebuild-bar" max="1" value="0" hidden></progress>
+      <p id="rebuild-status" role="status"></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Combining words and meaning finds the right note most often</h2>
+    <p>Share of 371 test questions with a right note among the first ten results.</p>
+    <div id="scores"></div>
+    <p class="small">The original app search shows only notes that contain every word typed, so full questions rarely match anything; it is meant for a word or two. Notes and questions were written by Claude for this test.</p>
+  </section>
+</main>
+
+<footer class="wrap small">
+  <p>Part of <a href="https://github.com/Ogrueb/nonstandard-notes">Nonstandard Notes</a>, an unofficial offline build of Standard Notes (AGPL-3.0). Model: all-MiniLM-L6-v2 (Apache-2.0), run with Transformers.js and ONNX Runtime Web.</p>
+</footer>
+<script src="semantic-search.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

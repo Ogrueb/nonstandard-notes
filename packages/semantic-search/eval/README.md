@@ -3,21 +3,26 @@
 `evaluate.mjs` scores the library's search modes on the mock notes corpus (1,080 notes, 371 answerable questions and
 5 with no answer). The corpus and its answer key are not in this repository; see "Running it" below.
 
-## Results (16 December 2026)
+## Results (22 December 2026)
+
+Scored after correcting the answer key. The first run (16 December, `results/2026-12-16.summary.json`) had two keys that
+left out notes answering the question (QH-18, QH-32) and one question about "the cat" whose notes only say "Pickle"
+(QH-27, reworded). The correction raises each method by at most 0.003 in hit@10 and
+changes no conclusion. The chunk size table and the timings below are from the first run.
 
 Chunks of 800 characters (the default), all 371 answerable questions. The last six columns are hit@10 per question group.
 
 | Method | recall@5 | hit@10 | MRR@10 | fact | current | history | multi | cross | paraphrase |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Keyword (BM25) | 0.680 | 0.841 | 0.642 | 0.85 | 0.60 | 1.00 | 0.88 | 1.00 | 0.75 |
-| Vector, MiniLM | 0.696 | 0.857 | 0.674 | 0.87 | 0.60 | 1.00 | 0.88 | 0.75 | 0.75 |
-| Hybrid, MiniLM | 0.750 | 0.903 | 0.688 | 0.91 | 0.60 | 1.00 | 1.00 | 1.00 | 0.88 |
-| Hybrid + rerank top 10, MiniLM | 0.780 | 0.903 | 0.792 | 0.91 | 0.60 | 1.00 | 1.00 | 1.00 | 0.88 |
-| Hybrid + rerank top 20, MiniLM | 0.792 | 0.914 | 0.790 | 0.92 | 0.67 | 1.00 | 1.00 | 1.00 | 0.88 |
-| Vector, bge-small | 0.735 | 0.906 | 0.716 | 0.91 | 0.73 | 1.00 | 0.88 | 1.00 | 1.00 |
-| Hybrid, bge-small | 0.754 | 0.898 | 0.724 | 0.90 | 0.60 | 1.00 | 1.00 | 1.00 | 0.88 |
-| Hybrid + rerank top 10, bge-small | 0.774 | 0.898 | 0.778 | 0.90 | 0.60 | 1.00 | 1.00 | 1.00 | 0.88 |
-| Hybrid + rerank top 20, bge-small | 0.797 | 0.914 | 0.787 | 0.92 | 0.67 | 1.00 | 0.88 | 1.00 | 1.00 |
+| Keyword (BM25) | 0.682 | 0.844 | 0.643 | 0.85 | 0.60 | 1.00 | 0.88 | 1.00 | 0.88 |
+| Vector, MiniLM | 0.699 | 0.860 | 0.676 | 0.87 | 0.60 | 1.00 | 0.88 | 0.75 | 0.88 |
+| Hybrid, MiniLM | 0.753 | 0.906 | 0.690 | 0.91 | 0.60 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Hybrid + rerank top 10, MiniLM | 0.783 | 0.906 | 0.794 | 0.91 | 0.60 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Hybrid + rerank top 20, MiniLM | 0.795 | 0.916 | 0.793 | 0.92 | 0.67 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Vector, bge-small | 0.736 | 0.906 | 0.716 | 0.91 | 0.73 | 1.00 | 0.88 | 1.00 | 1.00 |
+| Hybrid, bge-small | 0.757 | 0.900 | 0.727 | 0.90 | 0.60 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Hybrid + rerank top 10, bge-small | 0.780 | 0.900 | 0.780 | 0.90 | 0.60 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Hybrid + rerank top 20, bge-small | 0.804 | 0.914 | 0.791 | 0.92 | 0.67 | 1.00 | 0.88 | 1.00 | 1.00 |
 
 Groups: fact = 326 generated one-fact questions; current 15, history 10, multi 8, cross 4, paraphrase 8 are the
 hand-drafted ones. The small groups move by a whole question at a time (one current question is 0.07).
@@ -46,11 +51,14 @@ longer than 400 characters, and none is longer than 800. Overlap is 15 percent o
 
 ## What it shows
 
-- **Hybrid beats either list alone with MiniLM** (hit@10 0.903 against 0.841 keyword and 0.857 vector).
+Differences below with a range are paired bootstraps over the 371 questions (95 percent interval).
+
+- **Hybrid beats either list alone with MiniLM** (hit@10 0.906 against 0.844 keyword and 0.860 vector:
+  +0.062 [0.027, 0.097] and +0.046 [0.019, 0.075]).
 - **bge-small is the better embedder.** Its vector search alone (0.906) matches MiniLM's hybrid. Fusing it with BM25
   raises MRR and recall@5 a little and leaves hit@10 the same. Weighting the vector list 1.5x to 3x in the fusion
   changed hit@10 by at most 0.016, which is noise, so the default weights stay.
-- **Reranking mostly reorders the top.** It raises MRR by 0.06 to 0.10 (the right note moves to the top), and
+- **Reranking mostly reorders the top.** It raises MRR by 0.05 to 0.10 (the right note moves to the top), and
   hit@10 by about 0.01. Reranking the top 20 scores about 26 query-chunk pairs per query. In Node on 4 cores that is
   about 0.2 s; on the test phone, where the embedder takes 170 ms per chunk on one thread, it would be about 5
   seconds per query (scaling by the Node-to-phone ratio of embedding speed, 6 ms against 170 ms per chunk), and the reranker adds 23 MB (int8) to the APK. The int8 reranker scores the same as fp32
@@ -96,4 +104,4 @@ node packages/semantic-search/eval/evaluate.mjs --lib packages/semantic-search/d
 Indexes are cached in `<runtime>/eval-cache/` by model and chunk size; delete a file there after changing the
 chunker. The reranker runs only on the 800-character configuration. `--vector-weight` sets the vector list's weight
 in the fusion. `results.json` has every question's rank; `results.summary.json` has the aggregates
-(`results/2026-12-16.summary.json` here is the run above).
+(`results/2026-12-22.summary.json` here is the run above).
